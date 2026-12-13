@@ -140,8 +140,12 @@ let cached_memory ?(chunk = 32) ?(known = []) ~(layout : Layout.t) link =
     | Some w -> w
     | None ->
       let count = Int.min chunk (layout.data_words - address) in
+      (* Only fill slots that aren't already cached: a chunk fill must
+         not overwrite words this call has written (still queued for
+         flush, so the board still holds the old value there). *)
       Array.iteri (peek_block link address ~count) ~f:(fun n w ->
-        Hashtbl.set cache ~key:(address + n) ~data:w);
+        let a = address + n in
+        if not (Hashtbl.mem cache a) then Hashtbl.set cache ~key:a ~data:w);
       Hashtbl.find_exn cache address
   in
   let write_word address w =

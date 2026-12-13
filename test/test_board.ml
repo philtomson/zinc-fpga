@@ -154,6 +154,19 @@ let%expect_test "ping" =
   [%expect {| true |}]
 ;;
 
+(* Regression test: a chunk fill in [cached_memory] must not overwrite
+   words written earlier in the same host call (still queued for flush,
+   so the board returns its old values for them). Broke caml_parse_engine
+   on the real board (parser stack writes read back as stale zeros). *)
+let%expect_test "cached_memory: chunk fill keeps pending writes" =
+  let link = simulated_link () in
+  let m = Protocol.cached_memory ~layout:Zinc_isa.Layout.bram link in
+  m.write_word 100 0x1234;
+  ignore (m.read_word 90);
+  Stdio.printf "%d\n" (m.read_word 100);
+  [%expect {| 4660 |}]
+;;
+
 let%expect_test "load, run and read back arith over the UART" =
   let link = simulated_link () in
   let image = Image.create (Bytecode_exe.read "programs/arith.byte") in
