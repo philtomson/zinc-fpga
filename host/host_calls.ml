@@ -1409,7 +1409,9 @@ let run ~(output : output) ~environment ?(system = no_system) ?image c name (arg
   | "caml_array_make" | "caml_make_vect" ->
     let n = iarg 0
     and init = arg 1 in
-    if n = 0
+    if n < 0
+    then Raise (invalid_argument c "Array.make")
+    else if n = 0
     then return (Layout.atom 0)
     else if is_block init && tag c init = Layout.double_tag
     then (

@@ -548,3 +548,9 @@
    (with-stdout-to
     %{targets}
     (run %{dep:../../tools/i686/ocamlrund} ./%{deps})))))
+
+(rule
+ (targets prim_test.byte)
+ (deps prim_test.ml)
+ (action
+  (run %{bin:ocamlc} %{deps} -o %{targets})))

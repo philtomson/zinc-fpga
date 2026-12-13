@@ -117,8 +117,8 @@ Run these from the top of the repository.
    ```
 
 `zinc.exe` is the terminal: the serial line carries its protocol, not text,
-so `minicom` or `screen` won't work. Loading takes about 20 seconds before
-the `#` prompt. End a phrase with `;;` and leave with `#quit;;` or Ctrl-D.
+so `minicom` or `screen` won't work. It takes about 30 seconds to reach the
+`#` prompt. End a phrase with `;;` and leave with `#quit;;` or Ctrl-D.
 The `env -u` options stop an opam setup on your computer from pointing the
 board's toplevel at your libraries. For line editing and history, put
 `rlwrap` before the `zinc.exe` path.

@@ -43,6 +43,12 @@ type t =
   | Create_bytes (* uninitialised; a negative length goes to the host *)
   | Blit_string (* byte by byte, backwards if the copy overlaps upwards *)
   | Blit_bytes
+  | Atomic_load_field (* a field of a block *)
+  | Ba_dim_1
+  | Ba_set_1 (* byte elements, C layout; the rest go to the host *)
+  | Ba_unsafe_set_1
+  | Array_make (* float arrays, empty ones and bad lengths go to the host *)
+  | Make_vect
 [@@deriving compare, enumerate, equal, sexp_of]
 
 let name = function
@@ -81,6 +87,12 @@ let name = function
   | Create_bytes -> "caml_create_bytes"
   | Blit_string -> "caml_blit_string"
   | Blit_bytes -> "caml_blit_bytes"
+  | Atomic_load_field -> "caml_atomic_load_field"
+  | Ba_dim_1 -> "caml_ba_dim_1"
+  | Ba_set_1 -> "caml_ba_set_1"
+  | Ba_unsafe_set_1 -> "caml_ba_unsafe_set_1"
+  | Array_make -> "caml_array_make"
+  | Make_vect -> "caml_make_vect"
 ;;
 
 let id t = Option.value_exn (List.findi all ~f:(fun _ p -> equal p t)) |> fst

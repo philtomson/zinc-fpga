@@ -164,10 +164,23 @@ let create (i : _ I.t) : _ O.t =
   in
   let ack_synced = sync spec ack.value in
   let req_synced = sync dspec req.value in
-  let wr_go =
-    (dsm.is Write |: dsm.is Primer_wr) &: i.cmd_ready &: i.wr_data_rdy
-  in
   let line_addr a = sel_bottom (sll a 3) 29 in
+  (* [dsm] is in a state that writes, or one that issues a read: registers,
+     so that the IP's command inputs are one LUT from flip-flops. Decoding
+     them from the state took three, and that path to [app_en] missed
+     100 MHz in some placements. Every change of state goes through [go],
+     which keeps them in step. *)
+  let writing = Variable.reg dspec ~width:1 in
+  let reading = Variable.reg dspec ~width:1 in
+  let wr_go = writing.value &: i.cmd_ready &: i.wr_data_rdy in
+  let go (state : Dram_state.t) =
+    let flag b = if b then vdd else gnd in
+    proc
+      [ dsm.set_next state
+      ; writing <-- flag (match state with Write | Primer_wr -> true | _ -> false)
+      ; reading <-- flag (match state with Read_cmd | Primer_rd | Verify_cmd -> true | _ -> false)
+      ]
+  in
   (* Read-data pipeline: register the IP outputs, then per-word
      equality against the expected line (primer pattern in
      Primer_rd_wait, the write being verified otherwise). *)
@@ -206,7 +219,7 @@ let create (i : _ I.t) : _ O.t =
         ]
     ; dsm.switch
         [ ( Calib_wait
-          , [ when_ i.calib_done [ wait_cnt <--. 0; dsm.set_next Post_wait ] ]
+          , [ when_ i.calib_done [ wait_cnt <--. 0; go Post_wait ] ]
           )
         ; ( Post_wait
           , [ wait_cnt <-- wait_cnt.value +:. 1
@@ -214,18 +227,18 @@ let create (i : _ I.t) : _ O.t =
                 (wait_cnt.value ==:. post_wait_cycles - 1)
                 [ xfer_addr <--. 0
                 ; xfer_wdata <-- primer_pattern
-                ; dsm.set_next Primer_wr
+                ; go Primer_wr
                 ]
             ] )
         ; ( Primer_wr
           , [ when_
                 wr_go
-                [ timed_out <--. 0; reissued <--. 0; dsm.set_next Primer_rd ]
+                [ timed_out <--. 0; reissued <--. 0; go Primer_rd ]
             ] )
         ; ( Primer_rd
           , [ when_
                 i.cmd_ready
-                [ rd_timeout <--. 0; dsm.set_next Primer_rd_wait ]
+                [ rd_timeout <--. 0; go Primer_rd_wait ]
             ] )
         ; ( Primer_rd_wait
           , [ if_
@@ -237,13 +250,13 @@ let create (i : _ I.t) : _ O.t =
                     rd_eq
                     [ if_
                         reissued.value
-                        [ dsm.set_next Flush ]
-                        [ dsm.set_next Ready ]
+                        [ go Flush ]
+                        [ go Ready ]
                     ]
                     [ if_
                         reissued.value
-                        [ dsm.set_next Flush_primer ]
-                        [ dsm.set_next Primer_wr ]
+                        [ go Flush_primer ]
+                        [ go Primer_wr ]
                     ]
                 ]
                 [ rd_timeout <-- rd_timeout.value +:. 1
@@ -252,7 +265,7 @@ let create (i : _ I.t) : _ O.t =
                     [ rd_timeout <--. 0
                     ; if_
                         timed_out.value
-                        [ reissued <--. 1; dsm.set_next Primer_rd ]
+                        [ reissued <--. 1; go Primer_rd ]
                         [ timed_out <--. 1 ]
                     ]
                 ]
@@ -268,14 +281,14 @@ let create (i : _ I.t) : _ O.t =
                 ; reissued <--. 0
                 ; if_
                     we.value
-                    [ dsm.set_next Write ]
-                    [ dsm.set_next Read_cmd ]
+                    [ go Write ]
+                    [ go Read_cmd ]
                 ]
             ] )
         ; ( Write
           , [ when_
                 wr_go
-                [ timed_out <--. 0; reissued <--. 0; dsm.set_next Verify_cmd ]
+                [ timed_out <--. 0; reissued <--. 0; go Verify_cmd ]
             ] )
         ; (* Read the line back and compare: a write the IP never
              accepted (marginal 100 MHz paths) must not be reported
@@ -284,7 +297,7 @@ let create (i : _ I.t) : _ O.t =
           ( Verify_cmd
           , [ when_
                 i.cmd_ready
-                [ rd_timeout <--. 0; dsm.set_next Verify_wait ]
+                [ rd_timeout <--. 0; go Verify_wait ]
             ] )
         ; ( Verify_wait
           , [ if_
@@ -297,13 +310,13 @@ let create (i : _ I.t) : _ O.t =
                     ; reissued <--. 0
                     ; if_
                         reissued.value
-                        [ dsm.set_next Flush ]
-                        [ dsm.set_next Ready ]
+                        [ go Flush ]
+                        [ go Ready ]
                     ]
                     [ if_
                         reissued.value
-                        [ timed_out <--. 0; reissued <--. 0; dsm.set_next Flush_write ]
-                        [ dsm.set_next Write ]
+                        [ timed_out <--. 0; reissued <--. 0; go Flush_write ]
+                        [ go Write ]
                     ]
                 ]
                 [ rd_timeout <-- rd_timeout.value +:. 1
@@ -312,7 +325,7 @@ let create (i : _ I.t) : _ O.t =
                     [ rd_timeout <--. 0
                     ; if_
                         timed_out.value
-                        [ reissued <--. 1; dsm.set_next Verify_cmd ]
+                        [ reissued <--. 1; go Verify_cmd ]
                         [ timed_out <--. 1 ]
                     ]
                 ]
@@ -320,7 +333,7 @@ let create (i : _ I.t) : _ O.t =
         ; ( Read_cmd
           , [ when_
                 i.cmd_ready
-                [ rd_timeout <--. 0; dsm.set_next Read_wait ]
+                [ rd_timeout <--. 0; go Read_wait ]
             ] )
         ; ( Read_wait
           , [ if_
@@ -332,8 +345,8 @@ let create (i : _ I.t) : _ O.t =
                 ; reissued <--. 0
                 ; if_
                     reissued.value
-                    [ dsm.set_next Flush ]
-                    [ dsm.set_next Ready ]
+                    [ go Flush ]
+                    [ go Ready ]
                 ]
                 [ rd_timeout <-- rd_timeout.value +:. 1
                 ; when_
@@ -341,7 +354,7 @@ let create (i : _ I.t) : _ O.t =
                     [ rd_timeout <--. 0
                     ; if_
                         timed_out.value
-                        [ reissued <--. 1; dsm.set_next Read_cmd ]
+                        [ reissued <--. 1; go Read_cmd ]
                         [ timed_out <--. 1 ]
                     ]
                 ]
@@ -354,7 +367,7 @@ let create (i : _ I.t) : _ O.t =
                 rd_valid_r.value
                 [ rd_timeout <--. 0 ]
                 [ rd_timeout <-- rd_timeout.value +:. 1
-                ; when_ rd_expired [ dsm.set_next Ready ]
+                ; when_ rd_expired [ go Ready ]
                 ]
             ] )
         ; ( Flush_primer
@@ -362,7 +375,7 @@ let create (i : _ I.t) : _ O.t =
                 rd_valid_r.value
                 [ rd_timeout <--. 0 ]
                 [ rd_timeout <-- rd_timeout.value +:. 1
-                ; when_ rd_expired [ dsm.set_next Primer_wr ]
+                ; when_ rd_expired [ go Primer_wr ]
                 ]
             ] )
         ; ( Flush_write
@@ -370,12 +383,11 @@ let create (i : _ I.t) : _ O.t =
                 rd_valid_r.value
                 [ rd_timeout <--. 0 ]
                 [ rd_timeout <-- rd_timeout.value +:. 1
-                ; when_ rd_expired [ dsm.set_next Write ]
+                ; when_ rd_expired [ go Write ]
                 ]
             ] )
         ]
     ];
-  let writing = dsm.is Write |: dsm.is Primer_wr in
   { O.mem_ready = csm.is Answer
   ; mem_rvalid = csm.is Read_data
   ; mem_rdata = answer.value
@@ -383,12 +395,8 @@ let create (i : _ I.t) : _ O.t =
       dsm.is Ready |: dsm.is Write |: dsm.is Verify_cmd |: dsm.is Verify_wait
       |: dsm.is Read_cmd |: dsm.is Read_wait |: dsm.is Flush
       |: dsm.is Flush_write
-  ; cmd = mux2 writing (zero 3) (of_int ~width:3 1)
-  ; cmd_en =
-      mux2
-        writing
-        wr_go
-        (dsm.is Read_cmd |: dsm.is Primer_rd |: dsm.is Verify_cmd)
+  ; cmd = mux2 writing.value (zero 3) (of_int ~width:3 1)
+  ; cmd_en = wr_go |: reading.value
   ; addr = xfer_addr.value
   ; wr_data = xfer_wdata.value
   ; wr_data_en = wr_go

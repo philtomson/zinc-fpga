@@ -211,6 +211,15 @@ module State = struct
     | Prim_array_get
     | Prim_array_set
     | Prim_array_set_value
+    | Ba_custom
+    | Ba_kind
+    | Ba_layout
+    | Ba_length
+    | Ba_check
+    | Make_start
+    | Make_header
+    | Make_alloc
+    | Make_fill
     | Floatblock_element
     | Floatblock_lo
     | Floatblock_hi
@@ -517,6 +526,8 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
   let host_need = reg () in
   (* Hardware primitives: an array index, or a string's size in words. *)
   let prim_index = reg () in
+  (* Whether a primitive's operands so far are ones the core handles. *)
+  let prim_ok = flag () in
   (* caml_hash (runtime/hash.c): the rolling hash, values still to count,
      queue limit and positions (the queue is scratch space at [heap]), the
      value being hashed with its size, loop index and end, string length, a
@@ -1067,6 +1078,10 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
             @@ elif
                  (is_primitive arg Primitive.[ String_length; Bytes_length ])
                  [ data_raddr <-- word_of accu.value -:. 1; sm.set_next Prim_string_header ]
+            @@ elif
+                 (arg ==:. Primitive.id Ba_dim_1)
+                 (* The length is field 3, of a bigarray or a view of one. *)
+                 (load_late (word_of accu.value +:. 3) @ [ pc <-- pc.value +:. 2 ])
                  (host_call ~nargs:(of_int ~width:w 1) ~length:2)
           ] )
       ; ( op C_CALL2
@@ -1095,6 +1110,13 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
                  ; sm.set_next Prim_byte_header
                  ]
             @@ elif
+                 (arg ==:. Primitive.id Atomic_load_field)
+                 (load_late (word_of accu.value +: long_val stk)
+                  @ [ sp <-- sp.value +:. 1; pc <-- pc.value +:. 2 ])
+            @@ elif
+                 (is_primitive arg Primitive.[ Array_make; Make_vect ])
+                 [ prim_index <-- long_val accu.value; c_v2 <-- stk; sm.set_next Make_start ]
+            @@ elif
                  (arg ==:. Primitive.id Int_compare)
                  ([ accu
                     <-- mux2
@@ -1119,6 +1141,13 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
                  ; prim_store <--. 1
                  ; data_raddr <-- word_of accu.value -:. 1
                  ; sm.set_next Prim_byte_header
+                 ]
+            @@ elif
+                 (is_primitive arg Primitive.[ Ba_set_1; Ba_unsafe_set_1 ])
+                 [ prim_index <-- long_val stk
+                 ; prim_store <--. 1
+                 ; data_raddr <-- word_of accu.value
+                 ; sm.set_next Ba_custom
                  ]
                  (host_call ~nargs:(of_int ~width:w 3) ~length:2)
           ] )
@@ -2319,6 +2348,87 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
                     (host_call ~nargs:(of_int ~width:w 2) ~length:2)
                 ]
             ] )
+        ; (* caml_ba_set_1 on byte elements in C layout: check the fields
+             [custom_bigarray; kind; layout; length] one a cycle, then store
+             as caml_bytes_set does, past those four words. The addresses
+             and the decision come from registers, not straight from the
+             data RAM. *)
+          ( Ba_custom
+          , [ prim_ok <-- (data_q ==:. Layout.custom_bigarray)
+            ; data_raddr <-- word_of accu.value +:. 1
+            ; sm.set_next Ba_kind
+            ] )
+        ; ( Ba_kind
+          , [ (* sint8, uint8 or char *)
+              prim_ok
+              <-- (prim_ok.value
+                   &: (data_q ==:. Layout.val_int 2
+                       |: (data_q ==:. Layout.val_int 3)
+                       |: (data_q ==:. Layout.val_int 12)))
+            ; data_raddr <-- word_of accu.value +:. 2
+            ; sm.set_next Ba_layout
+            ] )
+        ; ( Ba_layout
+          , [ prim_ok <-- (prim_ok.value &: (data_q ==:. Layout.val_int 0))
+            ; data_raddr <-- word_of accu.value +:. 3
+            ; sm.set_next Ba_length
+            ] )
+        ; Ba_length, [ c_s2 <-- long_val data_q; sm.set_next Ba_check ]
+        ; ( Ba_check
+          , [ (* An index below zero compares as a large one. *)
+              if_
+                (prim_ok.value &: (prim_index.value <: c_s2.value))
+                [ prim_index <-- prim_index.value +:. 16
+                ; c_s2 <-- c_s2.value +:. 16
+                ; sm.set_next Prim_byte_check
+                ]
+                (host_call ~nargs:(of_int ~width:w 3) ~length:2)
+            ] )
+        ; (* caml_array_make: [prim_index] fields, each [c_v2]. An initial
+             value that's a boxed float makes a float array: the host's. *)
+          ( Make_start
+          , [ if_
+                (msb prim_index.value
+                 |: (prim_index.value ==:. 0)
+                 |: (prim_index.value >:. 0x3F_FFFF))
+                (host_call ~nargs:(of_int ~width:w 2) ~length:2)
+                [ prim_ok <--. 1
+                ; if_
+                    (* a pointer to a block: neither an int nor code *)
+                    (~:(lsb c_v2.value) &: ~:(msb c_v2.value))
+                    [ data_raddr <-- word_of c_v2.value -:. 1; sm.set_next Make_header ]
+                    [ sm.set_next Make_alloc ]
+                ]
+            ] )
+        ; ( Make_header
+          , [ prim_ok <-- (sel_bottom data_q 8 <>:. Layout.double_tag)
+            ; sm.set_next Make_alloc
+            ] )
+        ; ( Make_alloc
+          , [ if_
+                prim_ok.value
+                (allocate
+                   ~words:(prim_index.value +:. 1)
+                   (write heap.value (header ~size:prim_index.value ~tag:(zero w))
+                    @ [ blk <-- heap.value
+                      ; blk_size <-- prim_index.value
+                      ; blk_field <--. 0
+                      ; heap <-- heap.value +: prim_index.value +:. 1
+                      ; sm.set_next Make_fill
+                      ]))
+                (host_call ~nargs:(of_int ~width:w 2) ~length:2)
+            ] )
+        ; ( Make_fill
+          , write (blk.value +:. 1 +: blk_field.value) c_v2.value
+            @ [ blk_field <-- blk_field.value +:. 1
+              ; when_
+                  (blk_field.value ==: blk_size.value -:. 1)
+                  [ accu <-- pointer (blk.value +:. 1)
+                  ; sp <-- sp.value +:. 1
+                  ; pc <-- pc.value +:. 2
+                  ; sm.set_next Fetch
+                  ]
+              ] )
         ; (* caml_blit_string/bytes: the rest of the arguments, then a byte
              at a time: read the source word, then the destination word,
              and write it back with the byte replaced. *)

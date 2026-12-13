@@ -30,6 +30,20 @@ Supersedes the older notes below where they disagree.
 - **socat 1.8.1 sets the wrong speed for `bNNNN` options** (`b2000000`
   gave 3500000). Use `ispeed=`/`ospeed=`, now the host tool's default.
 
+### Primitives moved into the core
+
+`caml_atomic_load_field`, `caml_ba_dim_1`, `caml_ba_set_1` (byte
+elements, C layout) and `caml_array_make` now run on the board; other
+cases are still host calls. `test/programs/prim_test.ml` covers both
+(matches native `ocamlrun`; not yet in the lockstep tests). The toplevel
+session went from 1,434 host calls and 44.8 s to 729 and 37.5 s; single
+inputs take 0.7 to 4.5 s (before: 1.2 to 6.2 s).
+
+The first build missed 100 MHz on the DDR3 controller (73.7 MHz, state
+decode to the IP's `app_en`). `Ddr3_bridge` now keeps that decode in
+two registers; 104 MHz. Writing `latency_timer` on the host doesn't
+change the 6 ms round trip.
+
 ### Host-call round trips
 
 A round trip to the board takes 6 ms whatever its size (up to 384 bytes
