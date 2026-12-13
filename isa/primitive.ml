@@ -49,6 +49,11 @@ type t =
   | Ba_unsafe_set_1
   | Array_make (* float arrays, empty ones and bad lengths go to the host *)
   | Make_vect
+  (* Cstruct's copies and fill, on plain bigarrays; views go to the host. *)
+  | Blit_bigstring_to_bigstring
+  | Blit_string_to_bigstring
+  | Blit_bigstring_to_string
+  | Fill_bigstring
 [@@deriving compare, enumerate, equal, sexp_of]
 
 let name = function
@@ -93,6 +98,10 @@ let name = function
   | Ba_unsafe_set_1 -> "caml_ba_unsafe_set_1"
   | Array_make -> "caml_array_make"
   | Make_vect -> "caml_make_vect"
+  | Blit_bigstring_to_bigstring -> "caml_blit_bigstring_to_bigstring"
+  | Blit_string_to_bigstring -> "caml_blit_string_to_bigstring"
+  | Blit_bigstring_to_string -> "caml_blit_bigstring_to_string"
+  | Fill_bigstring -> "caml_fill_bigstring"
 ;;
 
 let id t = Option.value_exn (List.findi all ~f:(fun _ p -> equal p t)) |> fst

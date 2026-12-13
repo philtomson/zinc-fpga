@@ -44,6 +44,19 @@ decode to the IP's `app_en`). `Ddr3_bridge` now keeps that decode in
 two registers; 104 MHz. Writing `latency_timer` on the host doesn't
 change the 6 ms round trip.
 
+### Cstruct (towards MirageOS)
+
+`cstruct`'s seven C functions and the `caml_ba_uint8_get/set16/32/64` and
+boxed `bswap` primitives are now provided. The core does the three blits
+and the fill on plain bigarrays (about 3 cycles a byte: 1,500 bytes in
+0.4 ms, 78 ms through the host); views, compare and the alignment check
+are host calls. Test: `test/cstruct/cstruct_test.ml` (matches native;
+not built by dune, to avoid the dependency). Meets timing (controller
+104 MHz, core 15.4 MHz).
+
+Next obstacle: `Cstruct.BE/LE.get_uint16` and friends are one or two
+host calls each, which is what parsing packet headers does.
+
 ### Host-call round trips
 
 A round trip to the board takes 6 ms whatever its size (up to 384 bytes

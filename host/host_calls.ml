@@ -1758,6 +1758,95 @@ let run ~(output : output) ~environment ?(system = no_system) ?image c name (arg
   | "caml_bswap16" ->
     let x = iarg 0 in
     return (val_int (((x land 0xFF) lsl 8) lor ((x lsr 8) land 0xFF)))
+  | "caml_int32_bswap" | "caml_nativeint_bswap" ->
+    let id = if String.equal name "caml_int32_bswap" then Layout.custom_int32 else Layout.custom_nativeint in
+    let x = Stdlib.Int32.of_int (int32_value c (arg 0)) in
+    let byte n = Stdlib.Int32.(logand (shift_right_logical x (8 * n)) 0xFFl) in
+    let swapped =
+      List.fold [ 0; 1; 2; 3 ] ~init:0l ~f:(fun acc n -> Stdlib.Int32.(logor (shift_left acc 8) (byte n)))
+    in
+    return (int32 c ~id (Stdlib.Int32.to_int swapped))
+  | "caml_int64_bswap" ->
+    let x = int64_value c (arg 0) in
+    let byte n = Stdlib.Int64.(logand (shift_right_logical x (8 * n)) 0xFFL) in
+    return
+      (int64
+         c
+         (List.fold (List.init 8 ~f:Fn.id) ~init:0L ~f:(fun acc n ->
+            Stdlib.Int64.(logor (shift_left acc 8) (byte n)))))
+  (* Bigarrays of bytes as little-endian integers *)
+  | "caml_ba_uint8_get16" | "caml_ba_uint8_get32" | "caml_ba_uint8_get64" ->
+    let n = if String.is_suffix name ~suffix:"16" then 2 else if String.is_suffix name ~suffix:"32" then 4 else 8 in
+    let ba = arg 0
+    and i = iarg 1 in
+    if i < 0 || i > Bigarray.length c ba - n
+    then Raise (invalid_argument c "index out of bounds")
+    else (
+      let x = Bigarray.read c ba ~ofs:i ~n in
+      match n with
+      | 2 -> return (val_int (Int64.to_int_trunc x))
+      | 4 -> return (int32 c ~id:Layout.custom_int32 (Int64.to_int_trunc x))
+      | _ -> return (int64 c x))
+  | "caml_ba_uint8_set16" | "caml_ba_uint8_set32" | "caml_ba_uint8_set64" ->
+    let n = if String.is_suffix name ~suffix:"16" then 2 else if String.is_suffix name ~suffix:"32" then 4 else 8 in
+    let ba = arg 0
+    and i = iarg 1 in
+    if i < 0 || i > Bigarray.length c ba - n
+    then Raise (invalid_argument c "index out of bounds")
+    else (
+      let x =
+        match n with
+        | 2 -> Int64.of_int (iarg 2)
+        | 4 -> Int64.of_int (int32_value c (arg 2))
+        | _ -> int64_value c (arg 2)
+      in
+      Bigarray.write c ba ~ofs:i ~n x;
+      return unit)
+  (* Cstruct's C functions. The core copies and fills plain bigarrays itself;
+     these are for views of them, and for boards without that. *)
+  | "caml_blit_bigstring_to_bigstring" | "caml_blit_string_to_bigstring"
+  | "caml_blit_bigstring_to_string" ->
+    let src = arg 0
+    and src_off = iarg 1
+    and dst = arg 2
+    and dst_off = iarg 3
+    and len = iarg 4 in
+    let from_string = String.equal name "caml_blit_string_to_bigstring"
+    and to_bytes = String.equal name "caml_blit_bigstring_to_string" in
+    let get k =
+      let i = src_off + k in
+      if from_string
+      then (field c src (i / 4) lsr (8 * (i % 4))) land 0xFF
+      else Int64.to_int_trunc (Bigarray.read c src ~ofs:i ~n:1)
+    in
+    (* Read everything first: the two may overlap. *)
+    let bytes = List.init (Int.max 0 len) ~f:get in
+    List.iteri bytes ~f:(fun k b ->
+      if to_bytes
+      then set_byte c dst (dst_off + k) b
+      else Bigarray.write c dst ~ofs:(dst_off + k) ~n:1 (Int64.of_int b));
+    return unit
+  | "caml_fill_bigstring" ->
+    let ba = arg 0
+    and off = iarg 1 in
+    for k = 0 to iarg 2 - 1 do
+      Bigarray.write c ba ~ofs:(off + k) ~n:1 (Int64.of_int (iarg 3 land 0xFF))
+    done;
+    return unit
+  | "caml_compare_bigstring" ->
+    let get v off k = Int64.to_int_trunc (Bigarray.read c v ~ofs:(off + k) ~n:1) in
+    let rec go k =
+      if k >= iarg 4
+      then 0
+      else (
+        match Int.compare (get (arg 0) (iarg 1) k) (get (arg 2) (iarg 3) k) with
+        | 0 -> go (k + 1)
+        | r -> r)
+    in
+    return (val_int (go 0))
+  | "caml_check_alignment_bigstring" ->
+    (* A bigarray's data is word aligned here. *)
+    return (bool (iarg 1 % iarg 2 = 0))
   (* Single-domain runtime: GC statistics are zero, mutexes always free. *)
   | "caml_gc_minor_words" -> return (float c 0.)
   | "caml_gc_counters" ->

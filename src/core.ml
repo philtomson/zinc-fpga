@@ -196,6 +196,11 @@ module State = struct
     | Blit_dst
     | Blit_dst_offset
     | Blit_len
+    | Blit_check_src
+    | Blit_check_dst
+    | Blit_go
+    | Fill_len
+    | Fill_byte
     | Blit_loop
     | Box_a1
     | Box_a2
@@ -466,11 +471,19 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
   let load_byte = flag () in
   (* Bounds-checked byte access: a store rather than a load. *)
   let prim_store = flag () in
-  (* caml_blit_string/bytes: byte addresses, bytes left, direction. *)
+  (* caml_blit_string/bytes, and Cstruct's copies and fill: byte addresses,
+     bytes left, direction. *)
   let bl_src = reg () in
   let bl_dst = reg () in
   let bl_len = reg () in
   let bl_down = flag () in
+  (* Which side is a bigarray (its data is past four words), whether to fill
+     rather than copy, the destination block and the arguments to pop. *)
+  let bl_src_ba = flag () in
+  let bl_dst_ba = flag () in
+  let bl_fill = flag () in
+  let bl_obj = reg () in
+  let bl_pop = reg () in
   (* Boxed integers (Primitive.Boxed): kind and operation, the second
      operand's value, both operands as 64 bits (32-bit kinds sign-extended),
      partial products, a 64-bit divider and the result. *)
@@ -1168,16 +1181,45 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
                   ; data_raddr <-- sp.value +:. 1
                   ; sm.set_next Hash_seed
                   ]))
-              (host_call ~nargs:(of_int ~width:w 4) ~length:2)
+            @@ elif
+                 (arg ==:. Primitive.id Fill_bigstring)
+                 (* (buf, off, len, byte): accu and sp[0..2]. *)
+                 [ bl_src_ba <--. 0
+                 ; bl_dst_ba <--. 1
+                 ; bl_fill <--. 1
+                 ; bl_pop <--. 3
+                 ; bl_dst <-- accu.value +: long_val stk +:. 16
+                 ; bl_obj <-- accu.value
+                 ; data_raddr <-- sp.value +:. 1
+                 ; sm.set_next Fill_len
+                 ]
+                 (host_call ~nargs:(of_int ~width:w 4) ~length:2)
           ] )
       ; ( op C_CALL5
         , [ if_
-              (is_primitive arg Primitive.[ Blit_string; Blit_bytes ])
+              (is_primitive
+                 arg
+                 Primitive.
+                   [ Blit_string; Blit_bytes; Blit_bigstring_to_bigstring
+                   ; Blit_string_to_bigstring; Blit_bigstring_to_string ])
               (* (src, srcoff, dst, dstoff, len): accu and sp[0..3]. *)
-              [ bl_src <-- accu.value +: long_val stk
-              ; data_raddr <-- sp.value +:. 1
-              ; sm.set_next Blit_dst
-              ]
+              (let src_ba =
+                 is_primitive
+                   arg
+                   Primitive.[ Blit_bigstring_to_bigstring; Blit_bigstring_to_string ]
+               in
+               [ bl_src_ba <-- src_ba
+               ; bl_dst_ba
+                 <-- is_primitive
+                       arg
+                       Primitive.[ Blit_bigstring_to_bigstring; Blit_string_to_bigstring ]
+               ; bl_fill <--. 0
+               ; bl_pop <--. 4
+               ; bl_src
+                 <-- accu.value +: long_val stk +: mux2 src_ba (of_int ~width:w 16) (zero w)
+               ; data_raddr <-- sp.value +:. 1
+               ; sm.set_next Blit_dst
+              ])
               (host_call ~nargs:(of_int ~width:w 5) ~length:2)
           ] )
       ]
@@ -2432,10 +2474,17 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
         ; (* caml_blit_string/bytes: the rest of the arguments, then a byte
              at a time: read the source word, then the destination word,
              and write it back with the byte replaced. *)
-          Blit_dst, [ data_raddr <-- sp.value +:. 2; bl_dst <-- data_q; sm.set_next Blit_dst_offset ]
+          ( Blit_dst
+          , [ data_raddr <-- sp.value +:. 2
+            ; bl_dst <-- data_q
+            ; bl_obj <-- data_q
+            ; sm.set_next Blit_dst_offset
+            ] )
         ; ( Blit_dst_offset
           , [ data_raddr <-- sp.value +:. 3
-            ; bl_dst <-- bl_dst.value +: long_val data_q
+            ; bl_dst
+              <-- bl_dst.value +: long_val data_q
+                  +: mux2 bl_dst_ba.value (of_int ~width:w 16) (zero w)
             ; sm.set_next Blit_len
             ] )
         ; ( Blit_len
@@ -2448,13 +2497,48 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
             ; when_
                 down
                 [ bl_src <-- bl_src.value +: len -:. 1; bl_dst <-- bl_dst.value +: len -:. 1 ]
-            ; sm.set_next Blit_loop
+            ; data_raddr <-- word_of accu.value
+            ; sm.set_next Blit_check_src
+            ] )
+        ; ( Fill_len
+          , [ bl_len <-- long_val data_q
+            ; bl_down <--. 0
+            ; data_raddr <-- sp.value +:. 2
+            ; sm.set_next Fill_byte
+            ] )
+        ; ( Fill_byte
+          , [ byte_value <-- sel_bottom (long_val data_q) 8
+            ; data_raddr <-- word_of accu.value
+            ; sm.set_next Blit_check_src
+            ] )
+        ; (* A bigarray operand must be a plain one: field 0 of a view says
+             so, and its data is elsewhere. *)
+          ( Blit_check_src
+          , [ prim_ok <-- (~:(bl_src_ba.value) |: (data_q ==:. Layout.custom_bigarray))
+            ; data_raddr <-- word_of bl_obj.value
+            ; sm.set_next Blit_check_dst
+            ] )
+        ; ( Blit_check_dst
+          , [ prim_ok
+              <-- (prim_ok.value
+                   &: (~:(bl_dst_ba.value) |: (data_q ==:. Layout.custom_bigarray)))
+            ; sm.set_next Blit_go
+            ] )
+        ; ( Blit_go
+          , [ if_
+                prim_ok.value
+                [ sm.set_next Blit_loop ]
+                (host_call ~nargs:(bl_pop.value +:. 1) ~length:2)
             ] )
         ; ( Blit_loop
           , [ if_
                 (bl_len.value ==:. 0 |: msb bl_len.value)
-                ([ accu <-- val_unit; sp <-- sp.value +:. 4 ] @ next 2)
-                [ data_raddr <-- word_of bl_src.value; sm.set_next Blit_src_word ]
+                ([ accu <-- val_unit; sp <-- sp.value +: bl_pop.value ] @ next 2)
+                [ if_
+                    bl_fill.value
+                    [ data_raddr <-- word_of bl_dst.value; sm.set_next Blit_dst_word ]
+                    [ data_raddr <-- word_of bl_src.value; sm.set_next Blit_src_word ]
+                ]
             ] )
         ; ( Blit_src_word
           , [ byte_value <-- mux (sel_bottom bl_src.value 2) (split_lsb ~part_width:8 data_q)
