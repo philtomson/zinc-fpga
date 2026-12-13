@@ -99,7 +99,7 @@ let () =
   let calls = ref 0 in
   let rec loop () =
     match String.split (receive ()) ~on:' ' with
-    | [ "H"; pc; accu; sp; heap; reserved; globals ] ->
+    | [ "H"; pc; accu; sp; heap; reserved; globals; collections ] ->
       let pc = Int.of_string pc
       and accu = Int.of_string accu
       and sp = Int.of_string sp
@@ -110,7 +110,8 @@ let () =
       in
       Stdio.eprintf "[hc %d] %s pc=%d accu=%#x sp=%d heap=%d\n%!" !calls name pc accu sp heap;
       let result, heap =
-        Host_calls.handle ~environment ~system ~image ~memory ~output
+        Host_calls.handle ~collections:(Int.of_string collections) ~environment ~system ~image ~memory
+          ~output
           ~globals:(Int.of_string globals) ~pc ~accu ~sp ~heap
           ~reserved:(Int.of_string reserved) ()
       in

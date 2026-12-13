@@ -17,14 +17,69 @@ let set_field m v n x = m.write_word (word_of v + n) (x land Layout.mask32)
 let int = Layout.int_of_value
 let val_int = Layout.val_int
 
-(* Byte [i] of a string, and 16-bit table entries (little-endian). *)
-let byte m s i = (m.read_word (word_of s + (i / 4)) lsr (8 * (i % 4))) land 0xFF
-let ushort m s i = byte m s (2 * i) lor (byte m s ((2 * i) + 1) lsl 8)
+(* Byte [i] of a string, and 16-bit table entries (little-endian), given
+   how to read a word of a block. *)
+let byte_of word s i = (word s (i / 4) lsr (8 * (i % 4))) land 0xFF
+let ushort_of word s i = byte_of word s (2 * i) lor (byte_of word s ((2 * i) + 1) lsl 8)
 
-let short m s i =
-  let v = ushort m s i in
+let short_of word s i =
+  let v = ushort_of word s i in
   if v >= 0x8000 then v - 0x10000 else v
 ;;
+
+let byte m s i = byte_of (field m) s i
+let short m s i = short_of (field m) s i
+
+(* Words of the lexer's tables, kept from one host call to the next: a
+   lexer is called once a token and reads the same entries again and again.
+   The tables never change, but a garbage collection moves blocks and reuses
+   their addresses, so [sync] empties the cache after one. Only words of the
+   tables themselves are kept, as their neighbours may change. *)
+module Lexer_tables = struct
+  type t =
+    { words : (int, int) Hashtbl.t
+    ; mutable collections : int
+    }
+
+  (* Words read together, aligned; they cost one round trip. *)
+  let line = 64
+
+  let create () = { words = Hashtbl.create (module Int); collections = 0 }
+
+  let clear t =
+    Hashtbl.clear t.words;
+    t.collections <- 0
+  ;;
+
+  (* [collections]: the core's count of garbage collections so far. *)
+  let sync t ~collections =
+    if collections <> t.collections
+    then (
+      Hashtbl.clear t.words;
+      t.collections <- collections)
+  ;;
+
+  (* Word [i] of the block [obj]. *)
+  let field t m obj i =
+    let first = word_of obj in
+    let address = first + i in
+    match Hashtbl.find t.words address with
+    | Some w -> w
+    | None ->
+      let header =
+        Hashtbl.find_or_add t.words (first - 1) ~default:(fun () -> m.read_word (first - 1))
+      in
+      let size = Layout.header_size header in
+      if i < 0 || i >= size
+      then m.read_word address
+      else (
+        let start = address - (address % line) in
+        for a = Int.max first start to Int.min (first + size) (start + line) - 1 do
+          Hashtbl.set t.words ~key:a ~data:(m.read_word a)
+        done;
+        Hashtbl.find_exn t.words address)
+  ;;
+end
 
 exception Failure_lexing_empty_token
 
@@ -251,8 +306,16 @@ end
 
 (* The lexer, with ([new_]) or without memory of positions. Raises
    [Failure_lexing_empty_token]. *)
-let lex_engine m ~new_ ~tbl ~start_state ~lexbuf =
-  let t n = field m tbl n in
+let lex_engine ?tables m ~new_ ~tbl ~start_state ~lexbuf =
+  let table_field =
+    match tables with
+    | Some tables -> Lexer_tables.field tables m
+    | None -> field m
+  in
+  let t n = table_field tbl n in
+  let tbyte = byte_of table_field
+  and ushort = ushort_of table_field
+  and short = short_of table_field in
   let l n = int (field m lexbuf n) in
   let set_l n x = set_field m lexbuf n (val_int x) in
   let mem () = field m lexbuf Lexbuf.lex_mem in
@@ -260,10 +323,10 @@ let lex_engine m ~new_ ~tbl ~start_state ~lexbuf =
   let run ~curr_pos pc =
     let code = t Lextab.lex_code in
     let rec go pc =
-      let dst = byte m code pc in
+      let dst = tbyte code pc in
       if dst <> 0xff
       then (
-        let src = byte m code (pc + 1) in
+        let src = tbyte code (pc + 1) in
         let v =
           if src = 0xff
           then (
@@ -286,16 +349,16 @@ let lex_engine m ~new_ ~tbl ~start_state ~lexbuf =
     set_l Lexbuf.lex_last_action (-1))
   else state := - !state - 1;
   let rec step () =
-    let base = short m (t Lextab.lex_base) !state in
+    let base = short (t Lextab.lex_base) !state in
     if base < 0
     then (
-      if new_ then run ~curr_pos:None (ushort m (t Lextab.lex_base_code) !state);
+      if new_ then run ~curr_pos:None (ushort (t Lextab.lex_base_code) !state);
       -base - 1)
     else (
-      let backtrk = short m (t Lextab.lex_backtrk) !state in
+      let backtrk = short (t Lextab.lex_backtrk) !state in
       if backtrk >= 0
       then (
-        if new_ then run ~curr_pos:None (ushort m (t Lextab.lex_backtrk_code) !state);
+        if new_ then run ~curr_pos:None (ushort (t Lextab.lex_backtrk_code) !state);
         set_l Lexbuf.lex_last_pos (l Lexbuf.lex_curr_pos);
         set_l Lexbuf.lex_last_action backtrk);
       let curr = l Lexbuf.lex_curr_pos in
@@ -311,9 +374,9 @@ let lex_engine m ~new_ ~tbl ~start_state ~lexbuf =
             ch)
         in
         let pstate = !state in
-        if short m (t Lextab.lex_check) (base + c) = !state
-        then state := short m (t Lextab.lex_trans) (base + c)
-        else state := short m (t Lextab.lex_default) !state;
+        if short (t Lextab.lex_check) (base + c) = !state
+        then state := short (t Lextab.lex_trans) (base + c)
+        else state := short (t Lextab.lex_default) !state;
         if !state < 0
         then (
           set_l Lexbuf.lex_curr_pos (l Lexbuf.lex_last_pos);
@@ -322,11 +385,11 @@ let lex_engine m ~new_ ~tbl ~start_state ~lexbuf =
         else (
           if new_
           then (
-            let base_code = ushort m (t Lextab.lex_base_code) pstate in
+            let base_code = ushort (t Lextab.lex_base_code) pstate in
             let pc_off =
-              if short m (t Lextab.lex_check_code) (base_code + c) = pstate
-              then ushort m (t Lextab.lex_trans_code) (base_code + c)
-              else ushort m (t Lextab.lex_default_code) pstate
+              if short (t Lextab.lex_check_code) (base_code + c) = pstate
+              then ushort (t Lextab.lex_trans_code) (base_code + c)
+              else ushort (t Lextab.lex_default_code) pstate
             in
             if pc_off > 0 then run ~curr_pos:(Some (l Lexbuf.lex_curr_pos)) pc_off);
           if c = 256 then set_field m lexbuf Lexbuf.lex_eof_reached (val_int 0);

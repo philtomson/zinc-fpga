@@ -222,6 +222,7 @@ let run byte globals =
           Host_calls.handle
             ~environment
             ~system
+            ~collections:s.collections
             ~image
             ~memory
             ~output

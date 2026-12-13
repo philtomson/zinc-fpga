@@ -30,6 +30,22 @@ Supersedes the older notes below where they disagree.
 - **socat 1.8.1 sets the wrong speed for `bNNNN` options** (`b2000000`
   gave 3500000). Use `ispeed=`/`ospeed=`, now the host tool's default.
 
+### Host-call round trips
+
+A round trip to the board takes 6 ms whatever its size (up to 384 bytes
+of reply), so host calls are timed by how many they make. Two changes
+took the toplevel session from 63 s to 44.8 s:
+
+- `cached_memory` reads aligned 64-word blocks (`caml_obj_dup` and
+  `caml_ba_set_1` walk downwards, so blocks starting at the wanted word
+  missed every time).
+- The lexer's tables are kept between calls, until a garbage collection
+  (`Engines.Lexer_tables`): `caml_new_lex_engine` 9.0 s to 1.5 s.
+
+Not done: 1,434 calls still cost at least a round trip each (`ba_set_1`,
+`ba_dim_1`, `atomic_load_field` could run on the board), and loading the
+image is about 20 s. A single 16 KB read lost 1.5 KB; 8 KB was complete.
+
 ### Core clock: what stops 25 MHz (experiment builds, not committed)
 
 | Build | Core target | Core Fmax | DDR controller |

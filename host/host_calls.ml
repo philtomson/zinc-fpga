@@ -61,6 +61,7 @@ type call =
   ; limit : int
   ; globals : int
   ; layout : Layout.t
+  ; tables : Engines.Lexer_tables.t option (* lexer tables kept between calls *)
   }
 
 let alloc c ~tag fields =
@@ -850,8 +851,10 @@ module State = struct
   let primitives_at : (int, string) Hashtbl.t = Hashtbl.create (module Int)
   let code : (int, int) Hashtbl.t = Hashtbl.create (module Int) (* pc -> word *)
   let next_oid = ref (1 lsl 28)
+  let tables = Engines.Lexer_tables.create ()
 
   let reset () =
+    Engines.Lexer_tables.clear tables;
     Hashtbl.clear inputs;
     code_top := None;
     Hashtbl.clear primitives_at;
@@ -1287,6 +1290,7 @@ let run_more ~(output : output) ~environment ~system ~(image : Image.t) c name a
     let m = { Engines.read_word = c.memory.read_word; write_word = c.memory.write_word } in
     (match
        Engines.lex_engine
+         ?tables:c.tables
          m
          ~new_:(String.equal name "caml_new_lex_engine")
          ~tbl:(arg 0)
@@ -1898,6 +1902,7 @@ let arguments ~(image : Image.t) ~memory ~pc ~accu ~sp =
 let handle
   ?(environment = board_environment)
   ?system
+  ?collections
   ~image
   ~memory
   ~output
@@ -1915,7 +1920,16 @@ let handle
     | None when Hashtbl.mem State.primitives_at pc -> Hashtbl.find_exn State.primitives_at pc
     | None -> failwith (Printf.sprintf "host call at pc %d: no primitive recorded" pc)
   in
-  let c = { memory; start = heap; heap; limit = heap + reserved; globals; layout = image.Image.layout } in
+  (* The lexer tables are only kept by a caller that says when the collector
+     has run. *)
+  let tables =
+    Option.map collections ~f:(fun collections ->
+      Engines.Lexer_tables.sync State.tables ~collections;
+      State.tables)
+  in
+  let c =
+    { memory; start = heap; heap; limit = heap + reserved; globals; layout = image.Image.layout; tables }
+  in
   let effect_call () =
     match Opcode.of_int (code_at image pc) with
     | Some PERFORM -> Some (fun () -> Raise (unhandled_effect c accu))
@@ -1954,7 +1968,7 @@ let handle
    arguments ("_" for anything else). Match_failure, Assert_failure and
    Undefined_recursive_module (global slots 7, 10, 11) show their tuple. *)
 let format_exception ~(memory : memory) ~globals exn =
-  let c = { memory; start = 0; heap = 0; limit = 0; globals; layout = Layout.bram } in
+  let c = { memory; start = 0; heap = 0; limit = 0; globals; layout = Layout.bram; tables = None } in
   let name constructor = string_value c (field c constructor 0) in
   if tag c exn <> 0
   then name exn

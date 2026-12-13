@@ -129,8 +129,8 @@ int main(int argc, char **argv) {
     continue;
   go:
     if (run()) {
-      printf("H %u %u %u %u %u %u\n", t->core_pc, t->core_accu, t->core_sp,
-             t->core_heap, t->core_host_reserved, t->core_globals);
+      printf("H %u %u %u %u %u %u %u\n", t->core_pc, t->core_accu, t->core_sp,
+             t->core_heap, t->core_host_reserved, t->core_globals, t->core_collections);
       fflush(stdout);
     }
   }

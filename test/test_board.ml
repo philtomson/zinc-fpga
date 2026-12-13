@@ -167,6 +167,85 @@ let%expect_test "cached_memory: chunk fill keeps pending writes" =
   [%expect {| 4660 |}]
 ;;
 
+(* A board that only answers block reads, counting them. *)
+let counting_link () =
+  let reads = ref 0
+  and pending = ref "" in
+  let send packet =
+    assert (Char.equal packet.[0] 'B');
+    Int.incr reads;
+    let be32 n = String.init 4 ~f:(fun b -> Char.of_int_exn ((n lsr (24 - (8 * b))) land 0xFF)) in
+    let get pos = String.fold (String.sub packet ~pos ~len:4) ~init:0 ~f:(fun a c -> (a lsl 8) lor Char.to_int c) in
+    let address = get 1 in
+    (* word [a] holds [a] *)
+    pending := String.concat (List.init (get 5) ~f:(fun n -> be32 (address + n)))
+  in
+  let receive n =
+    assert (n = String.length !pending);
+    !pending
+  in
+  { Protocol.send; receive; resync = Fn.id }, reads
+;;
+
+let%expect_test "cached_memory: walking down costs one read a block" =
+  let link, reads = counting_link () in
+  let m = Protocol.cached_memory ~layout:Zinc_isa.Layout.bram link in
+  let right = ref true in
+  for a = 1279 downto 1024 do
+    if m.read_word a <> a then right := false
+  done;
+  Stdio.printf "%b %d\n" !right !reads;
+  [%expect {| true 4 |}]
+;;
+
+let%expect_test "lexer tables: kept between calls until a collection" =
+  let memory = Hashtbl.create (module Int) in
+  let reads = ref 0 in
+  let m =
+    { Engines.read_word =
+        (fun a ->
+          Int.incr reads;
+          Option.value (Hashtbl.find memory a) ~default:0)
+    ; write_word = (fun _ _ -> assert false)
+    }
+  in
+  (* A 100-word block at word 1000, between two words that aren't its own. *)
+  Hashtbl.set memory ~key:999 ~data:(Zinc_isa.Layout.header ~size:100 ~tag:252);
+  for a = 1000 to 1100 do
+    Hashtbl.set memory ~key:a ~data:a
+  done;
+  let block = 1000 * 4 in
+  let tables = Engines.Lexer_tables.create () in
+  let get i =
+    reads := 0;
+    let w = Engines.Lexer_tables.field tables m block i in
+    Stdio.printf "word %d = %d, %d read\n" i w !reads
+  in
+  Engines.Lexer_tables.sync tables ~collections:0;
+  get 0;
+  get 23;
+  get 24;
+  get 99;
+  (* past the end: read each time *)
+  get 100;
+  get 100;
+  Hashtbl.set memory ~key:1000 ~data:7;
+  Engines.Lexer_tables.sync tables ~collections:0;
+  get 0;
+  Engines.Lexer_tables.sync tables ~collections:1;
+  get 0;
+  [%expect {|
+    word 0 = 1000, 25 read
+    word 23 = 1023, 0 read
+    word 24 = 1024, 64 read
+    word 99 = 1099, 12 read
+    word 100 = 1100, 1 read
+    word 100 = 1100, 1 read
+    word 0 = 1000, 0 read
+    word 0 = 7, 25 read
+    |}]
+;;
+
 let%expect_test "load, run and read back arith over the UART" =
   let link = simulated_link () in
   let image = Image.create (Bytecode_exe.read "programs/arith.byte") in

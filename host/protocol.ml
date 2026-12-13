@@ -95,8 +95,9 @@ let peek_block link address ~count =
   Array.init count ~f:(fun n -> get_be32 reply (4 * n))
 ;;
 
-(* Memory for one host call: reads fetch [chunk] words at a time and are
-   cached; writes go straight to the board and update the cache. Valid only
+(* Memory for one host call: reads fetch the [chunk] words, aligned, around
+   the one wanted (a round trip costs far more than the words, and host
+   calls walk blocks downwards as often as up) and are cached; writes go straight to the board and update the cache. Valid only
    while the core is stopped. *)
 (* Bulk writes: 'Y' (code) or 'Z' (data), then the words, 4 bytes each. *)
 let bulk_write ~code ~address words =
@@ -130,7 +131,7 @@ type host_memory =
   ; flush : unit -> unit
   }
 
-let cached_memory ?(chunk = 32) ?(known = []) ~(layout : Layout.t) link =
+let cached_memory ?(chunk = 64) ?(known = []) ~(layout : Layout.t) link =
   let cache = Hashtbl.create (module Int) in
   List.iter known ~f:(fun (address, w) -> Hashtbl.set cache ~key:address ~data:w);
   let data_writes = Queue.create ()
@@ -139,12 +140,13 @@ let cached_memory ?(chunk = 32) ?(known = []) ~(layout : Layout.t) link =
     match Hashtbl.find cache address with
     | Some w -> w
     | None ->
-      let count = Int.min chunk (layout.data_words - address) in
+      let first = address - (address % chunk) in
+      let count = Int.min chunk (layout.data_words - first) in
       (* Only fill slots that aren't already cached: a chunk fill must
          not overwrite words this call has written (still queued for
          flush, so the board still holds the old value there). *)
-      Array.iteri (peek_block link address ~count) ~f:(fun n w ->
-        let a = address + n in
+      Array.iteri (peek_block link first ~count) ~f:(fun n w ->
+        let a = first + n in
         if not (Hashtbl.mem cache a) then Hashtbl.set cache ~key:a ~data:w);
       Hashtbl.find_exn cache address
   in
