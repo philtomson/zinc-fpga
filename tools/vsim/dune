@@ -1,0 +1,3 @@
+(executables
+ (names gen_machine host)
+ (libraries zinc_isa zinc_fpga zinc_host hardcaml base stdio unix))
