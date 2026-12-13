@@ -159,6 +159,42 @@ USB-C cable and load it again. The serial port is assumed to be
 `ZINC_SERIAL="socat - /dev/ttyUSBn,raw,echo=0,ispeed=2000000,ospeed=2000000"`
 and drop `-u ZINC_SERIAL` above.
 
+## Your own programs on the Tang board
+
+Any program compiled with `ocamlc` should run, within the limits below. Do
+steps 1 (the host tool only) and 2 above first; the toplevel isn't needed.
+
+Compile with OCaml 5.5.0, the switch the host tool was built with, listing
+the files in dependency order:
+
+```
+eval $(opam env --switch 5.5.0 --set-switch)
+ocamlc -o prog.byte mathx.ml main.ml
+```
+
+For a pure OCaml opam library, use
+`ocamlfind ocamlc -package NAME -linkpkg`.
+
+Then load and run it, giving the path to `zinc.exe`:
+
+```
+/path/to/zinc-fpga/_build/default/bin/zinc.exe run prog.byte
+```
+
+Only one program can use the serial port at a time, so close the toplevel
+first. If `ZINC_SERIAL` is set, it overrides the default port.
+
+- The program's input, output and files are your computer's.
+- Its exit status is passed through. `zinc`'s own messages start with
+  `[zinc]` and go to stderr.
+- Integers are 31 bits.
+- There are no command-line arguments: `Sys.argv` holds only the program
+  name. Environment variables do reach the program.
+- Libraries with their own C code won't work, probably including `Unix` and
+  threads: neither the board nor `zinc` provides their functions.
+- Floats, and many small reads or writes, are slow: each takes a round trip
+  over the serial line.
+
 ## Conformance
 
 `conformance/run.sh` runs single-file tests from OCaml 5.5.2's test suite on
