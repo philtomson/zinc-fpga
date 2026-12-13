@@ -74,6 +74,70 @@ OCAMLLIB=/path/to/stdlib tools/zinc-pi.sh run _build/ocaml-toplevel.byte
 The scripts assume my setup: the ssh port and user for the Pi, the board's
 serial device and the Vivado install path are set at the top of each script.
 
+## The toplevel on a Sipeed Tang Console 138K
+
+`tang_ddr` is the port to this board: the core at 12.5 MHz, code and heap
+in DDR3 behind write-back caches, and the UART at 2 Mbaud. Everything runs
+on the computer the board is plugged into. [Tang138K_port.md](Tang138K_port.md)
+has the details of the port.
+
+You need:
+
+- an opam switch with OCaml 5.5.0 and Hardcaml v0.17,
+- the Gowin IDE (`GOWIN_HOME`, default `~/tools/gowin`),
+- the Gowin DDR3 and PLL IP, generated with the IDE. It can't be
+  redistributed, so it isn't here: set `TANG_DDR_IP` to the directory
+  holding `ddr3_memory_interface/` and `gowin_pll/`,
+- `openFPGALoader` and `socat`, and permission to open the serial port
+  (the `dialout` group on most Linux systems).
+
+Run these from the top of the repository.
+
+1. Build the host tool and the toplevel:
+
+   ```
+   eval $(opam env --switch 5.5.0 --set-switch)
+   dune build bin/zinc.exe
+   tools/build-toplevel.sh
+   ```
+
+2. Build the bitstream and load it into the board (about 15 minutes):
+
+   ```
+   fpga/gowin.sh tang_ddr
+   ```
+
+3. Run the toplevel:
+
+   ```
+   T=$PWD/fpga/build-gowin/toplevel
+   env -u OCAMLTOP_INCLUDE_PATH -u OCAML_TOPLEVEL_PATH -u ZINC_SERIAL \
+     OCAMLLIB=$T/ocaml \
+     _build/default/bin/zinc.exe run $T/ocaml-toplevel.byte
+   ```
+
+`zinc.exe` is the terminal: the serial line carries its protocol, not text,
+so `minicom` or `screen` won't work. Loading takes about 20 seconds before
+the `#` prompt. End a phrase with `;;` and leave with `#quit;;` or Ctrl-D.
+The `env -u` options stop an opam setup on your computer from pointing the
+board's toplevel at your libraries. For line editing and history, put
+`rlwrap` before the `zinc.exe` path.
+
+Integers are 31 bits, as on 32-bit OCaml.
+
+The bitstream is lost when the board loses power. To load it again without
+rebuilding:
+
+```
+openFPGALoader -b tangmega138k fpga/build-gowin/tang_ddr/tang_ddr/impl/pnr/tang_ddr.fs
+```
+
+If the board doesn't answer after loading, unplug and replug the debugger's
+USB-C cable and load it again. The serial port is assumed to be
+`/dev/ttyUSB1`; for another, set
+`ZINC_SERIAL="socat - /dev/ttyUSBn,raw,echo=0,ispeed=2000000,ospeed=2000000"`
+and drop `-u ZINC_SERIAL` above.
+
 ## Conformance
 
 `conformance/run.sh` runs single-file tests from OCaml 5.5.2's test suite on
