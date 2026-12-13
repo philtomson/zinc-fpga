@@ -34,6 +34,27 @@ The write-up is at
   is in `ddr/build/gateware/`, and the host does the initialisation and read
   leveling (`host/ddr_init.ml`).
 
+### What runs where
+
+The toplevel itself runs on the FPGA: parsing, type checking, compiling a
+phrase to bytecode and running it. `ocamlrun` also provides a library of C
+primitives, though, and the board has no C library, so the host tool stands
+in for the primitives the core doesn't implement.
+
+| On the FPGA | In the host tool (`zinc`) |
+|---|---|
+| The OCaml compiler: parser, type checker, code generation | Terminal and file input and output |
+| Running your compiled code | Floating-point arithmetic and number formatting |
+| Function calls, pattern matching, integer arithmetic (including `Int32`, `Int64`, `Nativeint`) | The lexer's table-driven inner loop (splitting text into tokens) |
+| Memory allocation and garbage collection | Reading compiled library interfaces (`.cmi` files) |
+| Exceptions, effects, comparison, hashing | Other primitives not yet in the core |
+| Common cases of array and string access, `Array.make`, byte bigarrays | Their other cases, and raising `Invalid_argument` |
+
+The host tool doesn't understand what you type; it answers the core's
+requests. Each request is at least one round trip over the serial line
+(6 ms on the Tang board), so typed input spends most of its time waiting,
+and float-heavy code is very slow.
+
 ## Building
 
 Hardcaml v0.17 with OCaml 5.5.2. The scripts use
