@@ -7,8 +7,9 @@ open! Base
 open Zinc_host
 
 (* A board plugged into this machine; tools/zinc-pi.sh runs zinc on the
-   Raspberry Pi the board is on instead, with ZINC_SERIAL set. *)
-let default_serial = "socat - /dev/ttyUSB1,b2000000,raw,echo=0"
+   Raspberry Pi the board is on instead, with ZINC_SERIAL set. The speed is
+   given as ispeed/ospeed: socat 1.8.1's b2000000 sets the wrong rate. *)
+let default_serial = "socat - /dev/ttyUSB1,raw,echo=0,ispeed=2000000,ospeed=2000000"
 
 
 (* A [Protocol.link] over a child process's stdin and stdout, with a timeout

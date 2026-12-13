@@ -10,7 +10,7 @@
 # Use the same opam switch for both: interfaces must match the binary.
 # Then run it with
 #
-#   OCAMLLIB=$PWD/OUT/ocaml ZINC_SERIAL=... \
+#   OCAMLLIB=$PWD/OUT/ocaml \
 #     _build/default/bin/zinc.exe run OUT/ocaml-toplevel.byte
 
 set -eu

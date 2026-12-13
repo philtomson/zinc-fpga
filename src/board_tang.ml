@@ -7,9 +7,9 @@
    design's 50 MHz, but it is what the open-source flow closes timing
    at with LUT multipliers (nextpnr estimates ~22 MHz Fmax for this
    design on the GW5A-138); drop [clock_div_bits] to 1 when the
-   DSP-multiplier build is available. The UART runs at 500 kbaud
-   (25 core clocks per bit), so the host needs ZINC_SERIAL set to a
-   500000-baud socat command. Reset is a power-on counter on the
+   DSP-multiplier build is available. The UART runs at 2 Mbaud
+   (6.25 core clocks per bit), the
+   host tool's default. Reset is a power-on counter on the
    50 MHz clock: the registers clear to their initial values at
    configuration, and the design holds the core in reset for the
    first ~2.6 ms while supplies and the debugger reference settle.
@@ -67,7 +67,8 @@ let create (i : _ I.t) : _ O.t =
     ];
   let s =
     Board.create_impl
-      ~clocks_per_bit:25 (* core clock / 25 = 500 kbaud at 12.5 MHz *)
+      ~clocks_per_bit:25
+      ~per_bits:4 (* 25 cycles for 4 bits: 2 Mbaud at 12.5 MHz *)
       ~timeout:2_500_000 (* 0.2 s at the core clock, as on the Nexys *)
       ~layout:Layout.bram
       ~memory:Machine.Bram

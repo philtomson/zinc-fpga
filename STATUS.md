@@ -20,7 +20,31 @@ Supersedes the older notes below where they disagree.
   drives junk on the bus at other times.
 - **Caches** are back to 16K words each (32K was tried for the toplevel
   crash, which was unrelated).
-- **Core clock** 12.5 MHz (16.5 MHz achieved).
+- **Core clock** 12.5 MHz.
+- **UART at 2 Mbaud** (was 500 kbaud): `src/uart.ml` takes a fraction,
+  here 25 cycles per 4 bits; `test/test_uart.ml` covers it. That build
+  meets timing on every clock (controller 100.2 MHz, core 14.4 MHz). All
+  27 programs pass on the board; the toplevel session takes 63 s (142 s
+  at 500 kbaud): about 20 s loading, much of the rest host-call round
+  trips.
+- **socat 1.8.1 sets the wrong speed for `bNNNN` options** (`b2000000`
+  gave 3500000). Use `ispeed=`/`ospeed=`, now the host tool's default.
+
+### Core clock: what stops 25 MHz (experiment builds, not committed)
+
+| Build | Core target | Core Fmax | DDR controller |
+|---|---|---|---|
+| shipping | 12.5 MHz | 14.4 MHz | 100.2 MHz |
+| same caches | 25 MHz | 17.0 MHz | 87.4 MHz |
+| 9-bit data cache | 25 MHz | 21.1 MHz | 90.4 MHz |
+
+With the shipping caches the worst paths are one cycle: data cache out,
+decode, add, choose `data_raddr`, back into the data cache (59 ns at
+the 25 MHz target, mostly routing). The smaller data cache still leaves
+47 ns paths, many starting at core registers, and costs 23% more cycles
+on the toplevel session (simulated, 25 MHz memory latency; 1% on
+gcstress and overflow_test). So 25 MHz needs changes to the core, and
+50 MHz needs it pipelined. The 50 MHz build failed in place-and-route.
 - **Verilator simulation** of the core and caches: `tools/vsim/run.sh`.
   It runs the toplevel to completion in about 20 s and stops at the
   first instruction outside the code.

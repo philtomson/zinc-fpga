@@ -5,7 +5,7 @@
 
    The board's UART is reached by running a command that copies stdin to the
    serial port and the serial port to stdout: by default
-   'socat - /dev/ttyUSB1,b2000000,raw,echo=0' for a board plugged into this
+   'socat - /dev/ttyUSB1,raw,echo=0,ispeed=2000000,ospeed=2000000' for a board plugged into this
    machine; set ZINC_SERIAL to override it (tools/zinc-pi.sh does, running
    zinc on the Raspberry Pi the board is plugged into).
 

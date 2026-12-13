@@ -6,7 +6,7 @@
    initialises the DRAM: the bridge waits for calibration itself.
 
    Clocking: the core runs at 12.5 MHz (input clock divided by 4;
-   see [clock_div_bits] below) with the UART at 500 kbaud. The first
+   see [clock_div_bits] below) with the UART at 2 Mbaud. The first
    routed build ran the core at 50 MHz direct and failed timing by
    a wide margin (14 MHz achieved), wedging the core under load;
    12.5 MHz is what the routed placement closes at. Raise the clock
@@ -94,7 +94,8 @@ let create (i : _ I.t) : _ O.t =
   let from_dram = Board.From_dram.Of_signal.wires () in
   let s =
     Board.create_impl
-      ~clocks_per_bit:25 (* core clock / 25: 500 kbaud at 12.5 MHz *)
+      ~clocks_per_bit:25
+      ~per_bits:4 (* 25 cycles for 4 bits: 2 Mbaud at 12.5 MHz *)
       ~timeout:2_500_000 (* 0.2 s at the core clock *)
       ~layout:Layout.ddr
       ~memory

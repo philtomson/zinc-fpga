@@ -154,6 +154,7 @@ type internal =
 
 let create_impl
   ?(clocks_per_bit = 868)
+  ?per_bits
   ?(timeout = 10_000_000)
   ~layout
   ~memory
@@ -173,7 +174,7 @@ let create_impl
     reg free (reg free ~:(i.cpu_resetn))
   in
   let spec = Reg_spec.create ~clock:i.clock ~clear:reset () in
-  let uart = Uart.Rx.create ~clocks_per_bit spec i.uart_rx in
+  let uart = Uart.Rx.create ?per_bits ~clocks_per_bit spec i.uart_rx in
   (* Bytes wait in a FIFO until the state machine takes them, so that none
      is lost while a command waits for memory (a cache miss on the DDR2 can
      take as long as a byte on the line). *)
@@ -261,7 +262,7 @@ let create_impl
       }
   in
   let core = machine.core in
-  let tx = Uart.Tx.create ~clocks_per_bit spec ~send:send.value ~data:(sel_top response.value 8) in
+  let tx = Uart.Tx.create ?per_bits ~clocks_per_bit spec ~send:send.value ~data:(sel_top response.value 8) in
   let steps = reg 32 in
   let cycles = reg 32 in
   let char c = of_int ~width:8 (Char.to_int c) in
