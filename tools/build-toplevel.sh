@@ -2,6 +2,7 @@
 # Build what the OCaml toplevel needs to run on the board:
 #
 #   OUT/ocaml-toplevel.byte   the toplevel, linked from compiler-libs
+#                             (tools/toplevel_main.ml)
 #   OUT/ocaml/                the standard library with its .cmi files
 #                             uncompressed (tools/uncompress_cmi.ml)
 #
@@ -25,9 +26,9 @@ cp "$root/tools/uncompress_cmi.ml" .
 ocamlfind ocamlopt -package compiler-libs.common -linkpkg \
   uncompress_cmi.ml -o uncompress_cmi.exe
 
-echo 'let () = Stdlib.exit (Topmain.main ())' > topmain_user.ml
+cp "$root/tools/toplevel_main.ml" .
 ocamlfind ocamlc -package compiler-libs.toplevel -linkpkg -linkall \
-  topmain_user.ml -o "$out/ocaml-toplevel.byte"
+  toplevel_main.ml -o "$out/ocaml-toplevel.byte"
 
 rm -rf "$out/ocaml"
 ./uncompress_cmi.exe "$(ocamlfind ocamlc -where)" "$out/ocaml"

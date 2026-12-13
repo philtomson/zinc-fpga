@@ -50,9 +50,10 @@ In order of how soon each is needed.
 - **Number access goes to the host.** `Cstruct.BE.get_uint16` and its
   relatives are one or two host calls each, so parsing one packet header
   costs tens of milliseconds. So do floating-point operations.
-- **No network hardware.** The design would need an Ethernet interface and a
-  driver for it. Which interface the board and its add-on modules can offer
-  hasn't been looked into.
+- **No network interface.** The board has no Ethernet port. It does have a
+  second USB-C port, labelled `FPGA`, wired to the FPGA's pins: nothing
+  appears on the computer unless the design contains a USB device core. Any
+  device also needs a way for OCaml code to reach it, which the core lacks.
 - **No time or events.** The only clock a program can read comes from
   `zinc.exe`.
 - **Speed.** 12.5 MHz is enough for experiments, not for a busy network
@@ -96,10 +97,16 @@ primitives remain, and how fast it runs.
 
 Finished when the board answers a ping, then a small TCP or HTTP request.
 
-### 5. Ethernet hardware
+### 5. A network interface on the second USB port
 
-Choose an interface, add it to the FPGA design with its buffers, and write the
-driver in OCaml. Add a hardware timer and a random number source with it.
+Add a USB device core on the `FPGA` port, with a driver in OCaml. As a
+network-class device (CDC-ECM or NCM) it would show up on the computer as an
+Ethernet adapter, so no extra hardware is needed; a USB serial device
+carrying IP is the simpler fallback. Add a hardware timer and a random number
+source with it.
+
+Not yet checked: how the port's data lines are wired (straight to the FPGA or
+through a PHY chip), which open-source USB core fits, and its clock needs.
 Worth doing only if step 4 is encouraging.
 
 ### 6. A ZINC target and standing alone

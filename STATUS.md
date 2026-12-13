@@ -44,6 +44,14 @@ decode to the IP's `app_en`). `Ddr3_bridge` now keeps that decode in
 two registers; 104 MHz. Writing `latency_timer` on the host doesn't
 change the 6 ms round trip.
 
+### Fewer calls from the toplevel
+
+`tools/toplevel_main.ml` reads input a line at a time and prints each
+result in one write. A repeated `let x = 1 + 2;;` went from 74 host calls
+and 1.0 s to 52 and 0.7 s. A call costs about 14 ms (one round trip to
+learn the core stopped, usually one or more to serve it). The first
+definition of a session also pays 0.9 s in `caml_realloc_global`.
+
 ### Cstruct (towards MirageOS)
 
 `cstruct`'s seven C functions and the `caml_ba_uint8_get/set16/32/64` and
