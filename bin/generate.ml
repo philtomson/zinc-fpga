@@ -2,7 +2,8 @@
      generate.exe blinky
      generate.exe board
      generate.exe ddr_test
-     generate.exe zinc_ddr *)
+     generate.exe zinc_ddr
+     generate.exe tang_bram *)
 
 open Hardcaml
 open Zinc_fpga
@@ -23,7 +24,15 @@ let () =
     (* Instantiated by fpga/zinc_ddr_top.v next to the LiteDRAM core. *)
     let module Top = Circuit.With_interface (Board_ddr.I) (Board_ddr.O) in
     Rtl.print Verilog (Top.create_exn ~name:"zinc_ddr" Board_ddr.create)
+  | [| _; "tang_bram" |] ->
+    (* Tang Retro Console 138K, block RAM only: the FPGA top itself. *)
+    let module Top = Circuit.With_interface (Board_tang.I) (Board_tang.O) in
+    Rtl.print Verilog (Top.create_exn ~name:"top" Board_tang.create)
+  | [| _; "tang_ddr" |] ->
+    (* Instantiated by fpga/tang_ddr_top.v next to the Gowin DDR3 IP. *)
+    let module Top = Circuit.With_interface (Board_tang_ddr.I) (Board_tang_ddr.O) in
+    Rtl.print Verilog (Top.create_exn ~name:"zinc_tang_ddr" Board_tang_ddr.create)
   | _ ->
-    prerr_endline "usage: generate.exe (blinky|board|ddr_test|zinc_ddr)";
+    prerr_endline "usage: generate.exe (blinky|board|ddr_test|zinc_ddr|tang_bram|tang_ddr)";
     exit 2
 ;;

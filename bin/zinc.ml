@@ -114,14 +114,25 @@ let debug = flag "ZINC_DEBUG"
 let run byte globals =
   with_board (fun link timeout ->
     connect link;
-    (* A DDR2 board has the big layout, and its memory needs initialising
-       once after power-on (or after loading its bitstream). *)
+    (* A DRAM board has the big layout, and its memory needs initialising
+       once after power-on (or after loading its bitstream). The Tang
+       DDR3 board's bridge does it itself and asserts dram_ready when
+       done, so poll briefly first; the Nexys DDR2 board needs the
+       host-side initialisation below. *)
     let board = Protocol.status link in
     let layout = if board.has_dram then Layout.ddr else Layout.bram in
     if board.has_dram && not board.dram_ready
     then (
+      let rec poll n =
+        if n <= 0 || (Protocol.status link).dram_ready
+        then ()
+        else (Unix.sleepf 0.2; poll (n - 1))
+      in
+      poll 25;
+      if not (Protocol.status link).dram_ready
+      then (
       Stdio.eprintf "[zinc] initialising the DDR2\n%!";
-      Ddr_init.run ~verbose:false ~sleep_ms:(fun n -> Unix.sleepf (Float.of_int n /. 1000.)) link);
+        Ddr_init.run ~verbose:false ~sleep_ms:(fun n -> Unix.sleepf (Float.of_int n /. 1000.)) link));
     let image = Image.create ~layout (Bytecode_exe.read byte) in
     link.send Protocol.reset_core;
     let t0 = Unix.gettimeofday () in

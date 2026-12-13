@@ -132,14 +132,34 @@ let no_dram =
   }
 ;;
 
-let create_with
+(* The board logic before pin mapping: the LED bus, UART TX, the 7-segment
+   anode/segment signals of the Nexys display, the value it shows, the core
+   status flags a simpler display may want, and the DRAM port. [create_with]
+   packs this into [O]; other boards (Board_tang) map it onto their pins. *)
+type internal =
+  { led_bus : Signal.t
+  ; uart_tx : Signal.t
+  ; an : Signal.t
+  ; seg : Signal.t
+  ; shown : Signal.t
+  ; running : Signal.t
+  ; halted : Signal.t
+  ; unimplemented : Signal.t
+  ; uncaught : Signal.t
+  ; out_of_memory : Signal.t
+  ; host_call : Signal.t
+  ; to_dram : Signal.t To_dram.t
+  }
+;;
+
+let create_impl
   ?(clocks_per_bit = 868)
   ?(timeout = 10_000_000)
   ~layout
   ~memory
   ?dram
   (i : _ I.t)
-  : _ O.t * _ To_dram.t
+  : internal
   =
   let has_dram = Option.is_some dram in
   let dram = Option.value dram ~default:no_dram in
@@ -448,38 +468,65 @@ let create_with
     ];
   let shown = mux2 display_set.value display.value steps.value in
   let seven = Seven_seg.create spec shown in
-  let segment n = seven.seg.:(n) in
-  ( { O.led =
-        concat_msb
-          [ core.opcode
-          ; zero 2
-          ; dram.init_done
-          ; machine.busy
-          ; core.uncaught
-          ; core.unimplemented
-          ; core.halted
-          ; core.running
-          ]
-    ; uart_tx = tx.tx
-    ; an = seven.an
-    ; ca = segment 0
-    ; cb = segment 1
-    ; cc = segment 2
-    ; cd = segment 3
-    ; ce = segment 4
-    ; cf = segment 5
-    ; cg = segment 6
+  { led_bus =
+      concat_msb
+        [ core.opcode
+        ; zero 2
+        ; dram.init_done
+        ; machine.busy
+        ; core.uncaught
+        ; core.unimplemented
+        ; core.halted
+        ; core.running
+        ]
+  ; uart_tx = tx.tx
+  ; an = seven.an
+  ; seg = seven.seg
+  ; shown
+  ; running = core.running
+  ; halted = core.halted
+  ; unimplemented = core.unimplemented
+  ; uncaught = core.uncaught
+  ; out_of_memory = core.out_of_memory
+  ; host_call = core.host_call
+  ; to_dram =
+      { To_dram.mem_valid = machine.mem_valid
+      ; mem_we = machine.mem_we
+      ; mem_addr = machine.mem_addr
+      ; mem_wdata = machine.mem_wdata
+      ; csr_start = csr_start.value
+      ; csr_we = command ==: char 'W'
+      ; csr_addr = address
+      ; csr_wdata = data
+      }
+  }
+;;
+
+let create_with
+  ?(clocks_per_bit = 868)
+  ?(timeout = 10_000_000)
+  ~layout
+  ~memory
+  ?dram
+  (i : _ I.t)
+  : _ O.t * _ To_dram.t
+  =
+  let s =
+    create_impl ~clocks_per_bit ~timeout ~layout ~memory ?dram i
+  in
+  ( { O.led = s.led_bus
+    ; uart_tx = s.uart_tx
+    ; an = s.an
+    ; ca = s.seg.:(0)
+    ; cb = s.seg.:(1)
+    ; cc = s.seg.:(2)
+    ; cd = s.seg.:(3)
+    ; ce = s.seg.:(4)
+    ; cf = s.seg.:(5)
+    ; cg = s.seg.:(6)
     ; dp = vdd
     }
-  , { To_dram.mem_valid = machine.mem_valid
-    ; mem_we = machine.mem_we
-    ; mem_addr = machine.mem_addr
-    ; mem_wdata = machine.mem_wdata
-    ; csr_start = csr_start.value
-    ; csr_we = command ==: char 'W'
-    ; csr_addr = address
-    ; csr_wdata = data
-    } )
+  , s.to_dram )
 ;;
 
 (* The block RAM board. *)
