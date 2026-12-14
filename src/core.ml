@@ -242,6 +242,14 @@ module State = struct
     | Make_header
     | Make_alloc
     | Make_fill
+    | Dummy_alloc
+    | Update_header
+    | Update_value
+    | Ba_new_dims
+    | Ba_new_header
+    | Ba_new_length
+    | Ba_new_alloc
+    | Ba_new_fill
     | Floatblock_element
     | Floatblock_lo
     | Floatblock_hi
@@ -565,6 +573,8 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
   (* A byte access is to a string or bytes (with a 2, 4 or 8-byte size, in
      [num_size]), not to a bigarray. *)
   let num_object = flag () in
+  (* [Make_fill] is for [Array.make], which pops an argument at the end. *)
+  let fill_pop = flag () in
   let num_w0 = reg () in
   let num_w1 = reg () in
   let num_w2 = reg () in
@@ -1149,6 +1159,9 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
                  ; sm.set_next Swap_lo
                  ]
             @@ elif
+                 (arg ==:. Primitive.id Alloc_dummy)
+                 [ prim_index <-- long_val accu.value; sm.set_next Dummy_alloc ]
+            @@ elif
                  (arg ==:. Primitive.id Ba_dim_1)
                  (* The length is field 3, of a bigarray or a view of one. *)
                  (load_late (word_of accu.value +:. 3) @ [ pc <-- pc.value +:. 2 ])
@@ -1200,6 +1213,15 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
                  ; sm.set_next Prim_byte_header
                  ]
             @@ elif
+                 (arg ==:. Primitive.id Update_dummy)
+                 (* (dummy, value): a value that is not a block is the host's. *)
+                 [ c_v2 <-- stk
+                 ; if_
+                     (lsb stk |: msb stk)
+                     (host_call ~nargs:(of_int ~width:w 2) ~length:2)
+                     [ data_raddr <-- word_of accu.value -:. 1; sm.set_next Update_header ]
+                 ]
+            @@ elif
                  (arg ==:. Primitive.id Atomic_load_field)
                  (load_late (word_of accu.value +: long_val stk)
                   @ [ sp <-- sp.value +:. 1; pc <-- pc.value +:. 2 ])
@@ -1245,6 +1267,10 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
               ; data_raddr <-- word_of accu.value -:. 1
               ; sm.set_next Prim_array_set
               ]
+            @@ elif
+                 (arg ==:. Primitive.id Ba_create)
+                 (* (kind, layout, dims) *)
+                 [ c_v2 <-- stk; data_raddr <-- sp.value +:. 1; sm.set_next Ba_new_dims ]
             @@ elif
                  (arg ==:. Primitive.id Bytes_set)
                  [ prim_index <-- long_val stk
@@ -1633,7 +1659,7 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
     ; sm.set_next Fetch
     ]
   in
-  compile
+  Flat_always.compile
     [ sm.switch
         [ Idle, [ when_ i.start start ]
         ; ( Fetch
@@ -2690,6 +2716,7 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
                       ; blk_size <-- prim_index.value
                       ; blk_field <--. 0
                       ; heap <-- heap.value +: prim_index.value +:. 1
+                      ; fill_pop <--. 1
                       ; sm.set_next Make_fill
                       ]))
                 (host_call ~nargs:(of_int ~width:w 2) ~length:2)
@@ -2700,7 +2727,101 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
               ; when_
                   (blk_field.value ==: blk_size.value -:. 1)
                   [ accu <-- pointer (blk.value +:. 1)
-                  ; sp <-- sp.value +:. 1
+                  ; sp <-- sp.value +: uresize fill_pop.value w
+                  ; pc <-- pc.value +:. 2
+                  ; sm.set_next Fetch
+                  ]
+              ] )
+        ; (* caml_alloc_dummy n: a block of [n] units for [let rec] to fill
+             in. None, and absurd sizes, are the host's. *)
+          ( Dummy_alloc
+          , [ if_
+                (msb prim_index.value
+                 |: (prim_index.value ==:. 0)
+                 |: (prim_index.value >:. 0x3F_FFFF))
+                (host_call ~nargs:(of_int ~width:w 1) ~length:2)
+                (allocate
+                   ~words:(prim_index.value +:. 1)
+                   (write heap.value (header ~size:prim_index.value ~tag:(zero w))
+                    @ [ blk <-- heap.value
+                      ; blk_size <-- prim_index.value
+                      ; blk_field <--. 0
+                      ; heap <-- heap.value +: prim_index.value +:. 1
+                      ; c_v2 <-- val_unit
+                      ; fill_pop <--. 0
+                      ; sm.set_next Make_fill
+                      ]))
+            ] )
+        ; (* caml_update_dummy: the dummy takes the value's tag and contents,
+             and keeps its own size. *)
+          ( Update_header
+          , [ c_s1 <-- uresize (srl data_q 10) w
+            ; data_raddr <-- word_of c_v2.value -:. 1
+            ; sm.set_next Update_value
+            ] )
+        ; ( Update_value
+          , let size = uresize (srl data_q 10) w in
+            [ if_
+                (c_s1.value ==:. 0 |: (size ==:. 0))
+                (host_call ~nargs:(of_int ~width:w 2) ~length:2)
+                (sequence
+                   ~copy:(`Up, word_of c_v2.value, word_of accu.value, size)
+                   ~writes:
+                     [ ( word_of accu.value -:. 1
+                       , header ~size:c_s1.value ~tag:(uresize (sel_bottom data_q 8) w) )
+                     ]
+                   After.fetch
+                 @ [ accu <-- val_unit; sp <-- sp.value +:. 1; pc <-- pc.value +:. 2 ])
+            ] )
+        ; (* caml_ba_create, for one dimension of 1-byte elements (kinds
+             int8_signed 2, int8_unsigned 3 and char 12), as Cstruct makes:
+             the [dims] array, its header and its one field. *)
+          ( Ba_new_dims
+          , [ c_v1 <-- data_q; data_raddr <-- word_of data_q -:. 1; sm.set_next Ba_new_header ] )
+        ; ( Ba_new_header
+          , [ prim_ok
+              <-- (uresize (srl data_q 10) w ==:. 1
+                   &: (accu.value ==: val_int 2
+                       |: (accu.value ==: val_int 3)
+                       |: (accu.value ==: val_int 12)))
+            ; data_raddr <-- word_of c_v1.value
+            ; sm.set_next Ba_new_length
+            ] )
+        ; ( Ba_new_length
+          , [ prim_index <-- long_val data_q; sm.set_next Ba_new_alloc ] )
+        ; ( Ba_new_alloc
+          , let size = srl (prim_index.value +:. 3) 2 +:. 4 in
+            [ if_
+                (prim_ok.value
+                 &: ~:(msb prim_index.value)
+                 &: (prim_index.value <=:. 0x3F_FFFF))
+                (allocate
+                   ~words:(size +:. 1)
+                   (write
+                      heap.value
+                      (header ~size ~tag:(of_int ~width:w Layout.custom_tag))
+                    @ [ blk <-- heap.value
+                      ; blk_size <-- size
+                      ; blk_field <--. 0
+                      ; heap <-- heap.value +: size +:. 1
+                      ; sm.set_next Ba_new_fill
+                      ]))
+                (host_call ~nargs:(of_int ~width:w 3) ~length:2)
+            ] )
+        ; ( Ba_new_fill
+          , (* [custom_bigarray; kind; layout; length], then zeros *)
+            let field k = blk_field.value ==:. k in
+            write
+              (blk.value +:. 1 +: blk_field.value)
+              (mux2 (field 0) (of_int ~width:w Layout.custom_bigarray)
+               @@ mux2 (field 1) accu.value
+               @@ mux2 (field 2) c_v2.value
+               @@ mux2 (field 3) (val_long prim_index.value) (zero w))
+            @ [ blk_field <-- blk_field.value +:. 1
+              ; when_
+                  (blk_field.value ==: blk_size.value -:. 1)
+                  [ accu <-- pointer (blk.value +:. 1)
+                  ; sp <-- sp.value +:. 2
                   ; pc <-- pc.value +:. 2
                   ; sm.set_next Fetch
                   ]

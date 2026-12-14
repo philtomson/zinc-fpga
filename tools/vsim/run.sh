@@ -5,14 +5,14 @@
 #   tools/vsim/run.sh PROGRAM.byte [< input]
 #
 # CACHE_BITS sets log2 of the number of 8-word lines per cache (default
-# 11, as on the Tang board). The simulation stops at the first
+# 10, as on the Tang board). The simulation stops at the first
 # instruction outside the code and prints the last few thousand.
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
 prog=${1:?usage: $0 PROGRAM.byte}
-bits=${CACHE_BITS:-11}
+bits=${CACHE_BITS:-10}
 out=$root/_build/vsim-$bits
 
 cd "$root"

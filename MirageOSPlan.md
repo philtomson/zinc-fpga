@@ -104,6 +104,9 @@ Worth doing only if step 4 is encouraging.
 
 ### 6. A ZINC target and standing alone
 
+The aim is a self-contained board, with `zinc.exe`'s work done by the AE350 on
+the chip (see the README). That needs room in the core's logic first.
+
 Teach the `mirage` tool a ZINC target. Load the unikernel from flash, and move
 or replace every primitive still served by `zinc.exe`.
 

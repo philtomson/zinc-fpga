@@ -51,7 +51,7 @@ end
 
 (* 16K words per cache: the size that routes reliably. 32K (as on the
    Nexys DDR board) is worth retrying once the toplevel runs. *)
-let memory = Machine.Cached { code_index_bits = 11; data_index_bits = 11 }
+let memory = Machine.Cached { code_index_bits = 10; data_index_bits = 10 }
 
 (* Core clock = input clock / 2^clock_div_bits (0 = direct). *)
 let clock_div_bits = 2

@@ -77,6 +77,10 @@ type t =
   | Bytes_set16
   | Bytes_set32
   | Bytes_set64
+  (* Recursive values ([let rec]), and new bigarrays of bytes. *)
+  | Alloc_dummy
+  | Update_dummy
+  | Ba_create
 [@@deriving compare, enumerate, equal, sexp_of]
 
 let name = function
@@ -146,6 +150,9 @@ let name = function
   | Bytes_set16 -> "caml_bytes_set16"
   | Bytes_set32 -> "caml_bytes_set32"
   | Bytes_set64 -> "caml_bytes_set64"
+  | Alloc_dummy -> "caml_alloc_dummy"
+  | Update_dummy -> "caml_update_dummy"
+  | Ba_create -> "caml_ba_create"
 ;;
 
 let id t = Option.value_exn (List.findi all ~f:(fun _ p -> equal p t)) |> fst

@@ -3,13 +3,25 @@
      generate.exe board
      generate.exe ddr_test
      generate.exe zinc_ddr
-     generate.exe tang_bram *)
+     generate.exe tang_bram
+
+   [--chain-muxes] leaves the core's multiplexers as [Always.compile] makes
+   them, rather than flat ([Flat_always]). *)
 
 open Hardcaml
 open Zinc_fpga
 
 let () =
-  match Sys.argv with
+  let argv =
+    Array.of_list
+      (List.filter
+         (fun arg ->
+           let chain = String.equal arg "--chain-muxes" in
+           if chain then Flat_always.enabled := false;
+           not chain)
+         (Array.to_list Sys.argv))
+  in
+  match argv with
   | [| _; "blinky" |] ->
     let module Top = Circuit.With_interface (Blinky.I) (Blinky.O) in
     Rtl.print Verilog (Top.create_exn ~name:"top" (fun i -> Blinky.create i))
@@ -33,6 +45,7 @@ let () =
     let module Top = Circuit.With_interface (Board_tang_ddr.I) (Board_tang_ddr.O) in
     Rtl.print Verilog (Top.create_exn ~name:"zinc_tang_ddr" Board_tang_ddr.create)
   | _ ->
-    prerr_endline "usage: generate.exe (blinky|board|ddr_test|zinc_ddr|tang_bram|tang_ddr)";
+    prerr_endline
+      "usage: generate.exe [--chain-muxes] (blinky|board|ddr_test|zinc_ddr|tang_bram|tang_ddr)";
     exit 2
 ;;
