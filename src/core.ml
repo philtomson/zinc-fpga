@@ -221,6 +221,22 @@ module State = struct
     | Ba_layout
     | Ba_length
     | Ba_check
+    | Swap_lo
+    | Swap_hi
+    | Num_custom
+    | Num_length
+    | Num_check
+    | Num_w0
+    | Num_w1
+    | Num_w2
+    | Num_get
+    | Num_value
+    | Num_box
+    | Num_lo
+    | Num_hi
+    | Num_write0
+    | Num_write1
+    | Num_write2
     | Make_start
     | Make_header
     | Make_alloc
@@ -541,6 +557,15 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
   let prim_index = reg () in
   (* Whether a primitive's operands so far are ones the core handles. *)
   let prim_ok = flag () in
+  (* A 2, 4 or 8-byte access to a bigarray: the size (0, 1, 2), the three
+     words it may touch, and a value to store. [Swap] states use the size
+     too. *)
+  let num_size = vreg ~width:2 in
+  let num_w0 = reg () in
+  let num_w1 = reg () in
+  let num_w2 = reg () in
+  let num_lo = reg () in
+  let num_hi = reg () in
   (* caml_hash (runtime/hash.c): the rolling hash, values still to count,
      queue limit and positions (the queue is scratch space at [heap]), the
      value being hashed with its size, loop index and end, string length, a
@@ -727,6 +752,19 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
         [ if_ retrying.value [ out_of_memory <--. 1; sm.set_next Halted ] [ sm.set_next Gc_start ] ]
         body
     ]
+  in
+  (* Word [k] of the three a store touches, with its bytes merged in. *)
+  let num_merged k =
+    let at_lane x =
+      mux byte_lane.value (List.init 4 ~f:(fun n -> sll (uresize x 96) (8 * n)))
+    in
+    let value = at_lane (num_hi.value @: num_lo.value) in
+    let mask =
+      at_lane (mux num_size.value (List.map [ 0xFFFF; 0xFFFF_FFFF; -1 ] ~f:(of_int ~width:64)))
+    in
+    let word x = x.:[(32 * k) + 31, 32 * k] in
+    let old = (List.nth_exn [ num_w0; num_w1; num_w2 ] k).Variable.value in
+    old &: ~:(word mask) |: (word value &: word mask)
   in
   (* Start MIX(h, d), returning to [ret] afterwards. *)
   let mix d ret = [ mix_d <-- d; mix_ret <--. ret; sm.set_next Mix1 ] in
@@ -1092,6 +1130,21 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
                  (is_primitive arg Primitive.[ String_length; Bytes_length ])
                  [ data_raddr <-- word_of accu.value -:. 1; sm.set_next Prim_string_header ]
             @@ elif
+                 (arg ==:. Primitive.id Bswap16)
+                 (let x = long_val accu.value in
+                  [ accu <-- val_long (uresize (sel_bottom x 8 @: x.:[15, 8]) w) ] @ next 2)
+            @@ elif
+                 (is_primitive arg Primitive.[ Int32_bswap; Int64_bswap; Nativeint_bswap ])
+                 (* The box's words, then a box of the same kind. *)
+                 [ bx_kind
+                   <-- mux2
+                         (arg ==:. Primitive.id Int64_bswap)
+                         (box_kind Int64)
+                         (mux2 (arg ==:. Primitive.id Int32_bswap) (box_kind Int32) (box_kind Nativeint))
+                 ; data_raddr <-- word_of accu.value +:. 1
+                 ; sm.set_next Swap_lo
+                 ]
+            @@ elif
                  (arg ==:. Primitive.id Ba_dim_1)
                  (* The length is field 3, of a bigarray or a view of one. *)
                  (load_late (word_of accu.value +:. 3) @ [ pc <-- pc.value +:. 2 ])
@@ -1130,6 +1183,25 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
                  (is_primitive arg Primitive.[ Array_make; Make_vect ])
                  [ prim_index <-- long_val accu.value; c_v2 <-- stk; sm.set_next Make_start ]
             @@ elif
+                 (is_primitive arg Primitive.[ Ba_get_1; Ba_unsafe_get_1 ])
+                 [ prim_index <-- long_val stk
+                 ; prim_store <--. 0
+                 ; data_raddr <-- word_of accu.value
+                 ; sm.set_next Ba_custom
+                 ]
+            @@ elif
+                 (is_primitive arg Primitive.[ Ba_get16; Ba_get32; Ba_get64 ])
+                 [ prim_index <-- long_val stk
+                 ; prim_store <--. 0
+                 ; num_size
+                   <-- mux2
+                         (arg ==:. Primitive.id Ba_get16)
+                         (of_int ~width:2 0)
+                         (mux2 (arg ==:. Primitive.id Ba_get32) (of_int ~width:2 1) (of_int ~width:2 2))
+                 ; data_raddr <-- word_of accu.value
+                 ; sm.set_next Num_custom
+                 ]
+            @@ elif
                  (arg ==:. Primitive.id Int_compare)
                  ([ accu
                     <-- mux2
@@ -1161,6 +1233,18 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
                  ; prim_store <--. 1
                  ; data_raddr <-- word_of accu.value
                  ; sm.set_next Ba_custom
+                 ]
+            @@ elif
+                 (is_primitive arg Primitive.[ Ba_set16; Ba_set32; Ba_set64 ])
+                 [ prim_index <-- long_val stk
+                 ; prim_store <--. 1
+                 ; num_size
+                   <-- mux2
+                         (arg ==:. Primitive.id Ba_set16)
+                         (of_int ~width:2 0)
+                         (mux2 (arg ==:. Primitive.id Ba_set32) (of_int ~width:2 1) (of_int ~width:2 2))
+                 ; data_raddr <-- word_of accu.value
+                 ; sm.set_next Num_custom
                  ]
                  (host_call ~nargs:(of_int ~width:w 3) ~length:2)
           ] )
@@ -2401,10 +2485,11 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
             ; sm.set_next Ba_kind
             ] )
         ; ( Ba_kind
-          , [ (* sint8, uint8 or char *)
+          , [ (* sint8 (stores only: a load would need extending), uint8 or
+                 char *)
               prim_ok
               <-- (prim_ok.value
-                   &: (data_q ==:. Layout.val_int 2
+                   &: ((data_q ==:. Layout.val_int 2 &: prim_store.value)
                        |: (data_q ==:. Layout.val_int 3)
                        |: (data_q ==:. Layout.val_int 12)))
             ; data_raddr <-- word_of accu.value +:. 2
@@ -2424,8 +2509,106 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
                 ; c_s2 <-- c_s2.value +:. 16
                 ; sm.set_next Prim_byte_check
                 ]
-                (host_call ~nargs:(of_int ~width:w 3) ~length:2)
+                (host_call
+                   ~nargs:(mux2 prim_store.value (of_int ~width:w 3) (of_int ~width:w 2))
+                   ~length:2)
             ] )
+        ; (* The byte swaps of boxed integers: read, swap, and allocate in
+             [Box_result] as a unary operation. *)
+          ( Swap_lo
+          , [ num_lo <-- data_q
+            ; if_
+                (bx_kind.value ==: box_kind Int64)
+                [ data_raddr <-- word_of accu.value +:. 2; sm.set_next Swap_hi ]
+                [ bx_r <-- uresize (concat_lsb (List.rev (split_lsb ~part_width:8 data_q))) 64
+                ; bx_op <-- box_op Neg
+                ; sm.set_next Box_result
+                ]
+            ] )
+        ; ( Swap_hi
+          , [ (* all eight bytes reversed *)
+              bx_r
+              <-- concat_lsb
+                    (List.rev (split_lsb ~part_width:8 data_q)
+                     @ List.rev (split_lsb ~part_width:8 num_lo.value))
+            ; bx_op <-- box_op Neg
+            ; sm.set_next Box_result
+            ] )
+        ; (* 2, 4 and 8-byte loads and stores: the bigarray must be a plain
+             one and the bytes inside it. They can start anywhere, so read
+             the three words they may touch. *)
+          ( Num_custom
+          , [ prim_ok <-- (data_q ==:. Layout.custom_bigarray)
+            ; data_raddr <-- word_of accu.value +:. 3
+            ; sm.set_next Num_length
+            ] )
+        ; ( Num_length
+          , [ (* the last index that fits *)
+              c_s2 <-- long_val data_q -: (mux num_size.value (List.map [ 2; 4; 8 ] ~f:(of_int ~width:w)))
+            ; sm.set_next Num_check
+            ] )
+        ; ( Num_check
+          , let address = accu.value +: prim_index.value +:. 16 in
+            [ if_
+                (* an index below zero compares as a large one *)
+                (prim_ok.value &: ~:(msb c_s2.value) &: (prim_index.value <=: c_s2.value))
+                [ mem_addr <-- word_of address
+                ; byte_lane <-- sel_bottom address 2
+                ; data_raddr <-- word_of address
+                ; sm.set_next Num_w0
+                ]
+                (host_call
+                   ~nargs:(mux2 prim_store.value (of_int ~width:w 3) (of_int ~width:w 2))
+                   ~length:2)
+            ] )
+        ; Num_w0, [ num_w0 <-- data_q; data_raddr <-- mem_addr.value +:. 1; sm.set_next Num_w1 ]
+        ; Num_w1, [ num_w1 <-- data_q; data_raddr <-- mem_addr.value +:. 2; sm.set_next Num_w2 ]
+        ; ( Num_w2
+          , [ num_w2 <-- data_q
+            ; if_
+                prim_store.value
+                [ data_raddr <-- sp.value +:. 1; sm.set_next Num_value ]
+                [ sm.set_next Num_get ]
+            ] )
+        ; ( Num_get
+          , let words = num_w2.value @: num_w1.value @: num_w0.value in
+            let at_lane =
+              mux byte_lane.value (List.init 4 ~f:(fun n -> words.:[(8 * n) + 63, 8 * n]))
+            in
+            [ if_
+                (num_size.value ==:. 0)
+                [ accu <-- val_long (uresize (sel_bottom at_lane 16) w)
+                ; sp <-- sp.value +:. 1
+                ; pc <-- pc.value +:. 2
+                ; sm.set_next Fetch
+                ]
+                (* A box, allocated as for a binary operation, which pops
+                   the index. *)
+                [ bx_kind <-- mux2 (num_size.value ==:. 1) (box_kind Int32) (box_kind Int64)
+                ; bx_r
+                  <-- mux2 (num_size.value ==:. 1) (uresize (sel_bottom at_lane 32) 64) at_lane
+                ; bx_op <-- box_op Add
+                ; sm.set_next Box_result
+                ]
+            ] )
+        ; ( Num_value
+          , [ (* an int for two bytes, else a box, read next *)
+              num_lo <-- long_val data_q
+            ; num_hi <-- data_q
+            ; if_ (num_size.value ==:. 0) [ sm.set_next Num_write0 ] [ sm.set_next Num_box ]
+            ] )
+        ; Num_box, [ data_raddr <-- word_of num_hi.value +:. 1; sm.set_next Num_lo ]
+        ; Num_lo, [ num_lo <-- data_q; data_raddr <-- word_of num_hi.value +:. 2; sm.set_next Num_hi ]
+        ; Num_hi, [ num_hi <-- data_q; sm.set_next Num_write0 ]
+        ; Num_write0, write mem_addr.value (num_merged 0) @ [ sm.set_next Num_write1 ]
+        ; Num_write1, write (mem_addr.value +:. 1) (num_merged 1) @ [ sm.set_next Num_write2 ]
+        ; ( Num_write2
+          , write (mem_addr.value +:. 2) (num_merged 2)
+            @ [ accu <-- val_unit
+              ; sp <-- sp.value +:. 2
+              ; pc <-- pc.value +:. 2
+              ; sm.set_next Fetch
+              ] )
         ; (* caml_array_make: [prim_index] fields, each [c_v2]. An initial
              value that's a boxed float makes a float array: the host's. *)
           ( Make_start

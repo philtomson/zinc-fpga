@@ -47,9 +47,7 @@ In order of how soon each is needed.
 - **No build target.** See requirement 1.
 - **C code.** `cstruct` is done (below). The cryptography libraries have far
   more C than it does, and are likely the largest job here.
-- **Number access goes to the host.** `Cstruct.BE.get_uint16` and its
-  relatives are one or two host calls each, so parsing one packet header
-  costs tens of milliseconds. So do floating-point operations.
+- **Floating-point operations go to the host**, at least one call each.
 - **No network interface.** The board has no Ethernet port. It does have a
   second USB-C port, labelled `FPGA`, wired to the FPGA's pins: nothing
   appears on the computer unless the design contains a USB device core. Any
@@ -79,14 +77,7 @@ board. Lwt waiting on input or a timer hasn't been tried.
 
 ### 3. Numbers in buffers
 
-Move `Cstruct`'s reads and writes into the core: the
-`caml_ba_uint8_get16/32/64` and `set` primitives and the byte swaps. The
-16-bit ones matter most. 32 and 64-bit values are boxed, so those need an
-allocation too. Byte access to a `Cstruct` (`get_uint8`) is worth doing at
-the same time.
-
-Finished when a test that parses and builds packet headers makes no host call
-in its inner loop.
+Done: see below.
 
 ### 4. A network stack over a pretend network
 
@@ -129,3 +120,11 @@ alignment check are host calls.
 `test/cstruct/cstruct_test.ml` gives the same output on the board as under
 native `ocamlrun`. It isn't built by `dune`, so that the project doesn't
 depend on `cstruct`.
+
+**Numbers in buffers (step 3).** The core does 2, 4 and 8-byte reads and
+writes on plain bigarrays, single-byte reads and writes, and the byte swaps.
+Views, `int8` reads and out-of-range indexes are host calls.
+
+`test/cstruct/header_test.ml` builds and parses IPv4 and UDP headers. It made
+about 70 host calls a packet and now makes none in its loop: 20,000 packets
+take about 13 s on the board, under 0.7 ms each.

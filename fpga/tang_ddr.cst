@@ -185,3 +185,10 @@ IO_PORT "pmod_seg[4]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
 IO_PORT "pmod_seg[5]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
 IO_PORT "pmod_seg[6]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
 IO_PORT "pmod_sel" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+
+// The two LUTs that drive the DDR3 IP's command inputs from its ready
+// flags (tang_ddr_top.v), kept beside the IP's flip-flops (about
+// R87-R90, C28-C31). Left to itself the placer can put such logic by the
+// core, 70 rows away, and the round trip misses 100 MHz.
+INS_LOC "ddr_cmd_en_lut" R[85:90]C[26:35];
+INS_LOC "ddr_wr_data_en_lut" R[85:90]C[26:35];

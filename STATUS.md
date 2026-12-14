@@ -44,6 +44,17 @@ decode to the IP's `app_en`). `Ddr3_bridge` now keeps that decode in
 two registers; 104 MHz. Writing `latency_timer` on the host doesn't
 change the 6 ms round trip.
 
+### Numbers in buffers, and the DDR3 handshake timing
+
+The core does the 2/4/8-byte bigarray accesses and the byte swaps. The first
+build missed the controller's 100 MHz (98.6): the placer had put the two LUTs
+that make `cmd_en` and `wr_data_en` 70 rows from the IP. Place options 1 and 2
+failed to route and route option 1 ran past 90 minutes. Pinning the shared
+LUTs was worse (93.9), since they also feed the bridge's state machine. Now
+the top level has its own two LUTs, pinned beside the IP
+(`fpga/tang_ddr_top.v`, `tang_ddr.cst`): controller 102.2 MHz, core 15.2 MHz.
+All tests and the toplevel pass on the board.
+
 ### Fewer calls from the toplevel
 
 `tools/toplevel_main.ml` reads input a line at a time and prints each

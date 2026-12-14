@@ -59,6 +59,10 @@ module O = struct
     ; addr : 'a [@bits 29]
     ; wr_data : 'a [@bits 256]
     ; wr_data_en : 'a
+      (* The registers behind [cmd_en] and [wr_data_en], for a top level
+         that makes those itself (fpga/tang_ddr_top.v). *)
+    ; writing : 'a
+    ; reading : 'a
     }
   [@@deriving hardcaml]
 end
@@ -400,5 +404,7 @@ let create (i : _ I.t) : _ O.t =
   ; addr = xfer_addr.value
   ; wr_data = xfer_wdata.value
   ; wr_data_en = wr_go
+  ; writing = writing.value
+  ; reading = reading.value
   }
 ;;

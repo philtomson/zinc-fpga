@@ -41,10 +41,10 @@ module O = struct
     ; pmod_seg : 'a [@bits 7] [@rtlname "pmod_seg"]
     ; pmod_sel : 'a [@rtlname "pmod_sel"]
     ; cmd : 'a [@bits 3]
-    ; cmd_en : 'a
+    ; ddr_writing : 'a (* [cmd_en] and [wr_data_en] are made from these *)
+    ; ddr_reading : 'a (* two in the top level *)
     ; addr : 'a [@bits 29]
     ; wr_data : 'a [@bits 256]
-    ; wr_data_en : 'a
     }
   [@@deriving hardcaml]
 end
@@ -161,9 +161,9 @@ let create (i : _ I.t) : _ O.t =
   ; pmod_seg = display.seg
   ; pmod_sel = display.sel
   ; cmd = bridge.cmd
-  ; cmd_en = bridge.cmd_en
+  ; ddr_writing = bridge.writing
+  ; ddr_reading = bridge.reading
   ; addr = bridge.addr
   ; wr_data = bridge.wr_data
-  ; wr_data_en = bridge.wr_data_en
   }
 ;;

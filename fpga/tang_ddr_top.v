@@ -66,6 +66,7 @@ module top (
     wire        sel;
     wire [2:0]  cmd;
     wire        cmd_en, wr_data_en;
+    wire        ddr_writing, ddr_reading;
     wire [28:0] addr;
     wire [255:0] wr_data;
     wire        cmd_ready, wr_data_rdy, rd_data_valid;
@@ -87,11 +88,24 @@ module top (
         .dram_rd_data_valid(rd_data_valid),
         .dram_rd_data(rd_data),
         .cmd(cmd),
-        .cmd_en(cmd_en),
+        .ddr_writing(ddr_writing),
+        .ddr_reading(ddr_reading),
         .addr(addr),
-        .wr_data(wr_data),
-        .wr_data_en(wr_data_en)
+        .wr_data(wr_data)
     );
+
+    // The controller's copy of the bridge's handshake (Ddr3_bridge):
+    //   wr_data_en = writing & cmd_ready & wr_data_rdy
+    //   cmd_en     = wr_data_en | reading
+    // Its own two LUTs, so that they can sit beside the controller's
+    // flip-flops (tang_ddr.cst) while the bridge's state machine keeps
+    // its own copy close by. Shared, one of the two is 70 rows away.
+    LUT4 #(.INIT(16'hFF80)) ddr_cmd_en_lut (
+        .I0(ddr_writing), .I1(cmd_ready), .I2(wr_data_rdy), .I3(ddr_reading),
+        .F(cmd_en));
+    LUT3 #(.INIT(8'h80)) ddr_wr_data_en_lut (
+        .I0(ddr_writing), .I1(cmd_ready), .I2(wr_data_rdy),
+        .F(wr_data_en));
     assign led_V13 = led;
     assign pmod_seg = seg;
     assign pmod_sel = sel;

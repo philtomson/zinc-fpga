@@ -54,6 +54,19 @@ type t =
   | Blit_string_to_bigstring
   | Blit_bigstring_to_string
   | Fill_bigstring
+  (* Numbers in buffers. Views of bigarrays go to the host. *)
+  | Bswap16
+  | Int32_bswap
+  | Int64_bswap
+  | Nativeint_bswap
+  | Ba_get_1 (* char and uint8 elements *)
+  | Ba_unsafe_get_1
+  | Ba_get16 (* caml_ba_uint8_get16 and so on *)
+  | Ba_get32
+  | Ba_get64
+  | Ba_set16
+  | Ba_set32
+  | Ba_set64
 [@@deriving compare, enumerate, equal, sexp_of]
 
 let name = function
@@ -102,6 +115,18 @@ let name = function
   | Blit_string_to_bigstring -> "caml_blit_string_to_bigstring"
   | Blit_bigstring_to_string -> "caml_blit_bigstring_to_string"
   | Fill_bigstring -> "caml_fill_bigstring"
+  | Bswap16 -> "caml_bswap16"
+  | Int32_bswap -> "caml_int32_bswap"
+  | Int64_bswap -> "caml_int64_bswap"
+  | Nativeint_bswap -> "caml_nativeint_bswap"
+  | Ba_get_1 -> "caml_ba_get_1"
+  | Ba_unsafe_get_1 -> "caml_ba_unsafe_get_1"
+  | Ba_get16 -> "caml_ba_uint8_get16"
+  | Ba_get32 -> "caml_ba_uint8_get32"
+  | Ba_get64 -> "caml_ba_uint8_get64"
+  | Ba_set16 -> "caml_ba_uint8_set16"
+  | Ba_set32 -> "caml_ba_uint8_set32"
+  | Ba_set64 -> "caml_ba_uint8_set64"
 ;;
 
 let id t = Option.value_exn (List.findi all ~f:(fun _ p -> equal p t)) |> fst

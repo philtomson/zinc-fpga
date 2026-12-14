@@ -554,3 +554,9 @@
  (deps prim_test.ml)
  (action
   (run %{bin:ocamlc} %{deps} -o %{targets})))
+
+(rule
+ (targets bigstring_test.byte)
+ (deps bigstring_test.ml)
+ (action
+  (run %{bin:ocamlc} %{deps} -o %{targets})))
