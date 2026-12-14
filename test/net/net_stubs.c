@@ -38,25 +38,28 @@ value zinc_net_send(value buf, value len) {
   return Val_unit;
 }
 
+value zinc_net_time_ms(value unit) {
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return Val_long((t.tv_sec * 1000 + t.tv_nsec / 1000000) & 0x3FFFFFFF);
+}
+
 value zinc_net_receive(value buf, value timeout_ms) {
   fd_set set;
   struct timeval t = { Long_val(timeout_ms) / 1000, (Long_val(timeout_ms) % 1000) * 1000 };
   long n;
+  /* As zinc.exe: the last four bytes of the buffer get the time. */
+  long room = caml_string_length(buf) - 4;
   open_link();
   FD_ZERO(&set);
   FD_SET(sock, &set);
-  if (select(sock + 1, &set, NULL, NULL, &t) <= 0) return Val_long(0);
-  n = recv(sock, Bytes_val(buf), caml_string_length(buf), 0);
+  n = select(sock + 1, &set, NULL, NULL, &t) <= 0 ? 0 : recv(sock, Bytes_val(buf), room, 0);
+  long now = Long_val(zinc_net_time_ms(Val_unit));
+  for (int k = 0; k < 4; k++) Byte(buf, room + k) = (now >> (8 * k)) & 0xff;
   return Val_long(n < 0 ? 0 : n);
 }
 
 value zinc_net_entropy(value buf) {
   if (getentropy(Bytes_val(buf), caml_string_length(buf))) caml_failwith("getentropy");
   return Val_unit;
-}
-
-value zinc_net_time_ms(value unit) {
-  struct timespec t;
-  clock_gettime(CLOCK_MONOTONIC, &t);
-  return Val_long((t.tv_sec * 1000 + t.tv_nsec / 1000000) & 0x3FFFFFFF);
 }

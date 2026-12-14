@@ -75,7 +75,7 @@ let repeated_syn ~src packet =
     , Cstruct.BE.get_uint16 packet 2
     , Cstruct.BE.get_uint32 packet 4 )
   in
-  let now = Zinc_net.time_ms () in
+  let now = Zinc_net.now_ms () in
   match Hashtbl.find_opt syns key with
   | Some seen when now - seen < 60_000 -> true
   | _ ->

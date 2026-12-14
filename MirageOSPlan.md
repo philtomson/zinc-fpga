@@ -150,8 +150,12 @@ project's switch after changing the host or the core:
 | On the board | |
 |---|---|
 | Startup to listening | about 10 s |
-| Ping round trip | about 150 ms, sometimes several times that |
-| Page request | 1.2 s; 1.8 s each when one follows another |
+| Ping round trip | about 135 ms |
+| Page request | about 1.0 s, with requests 2 s apart |
+
+Reading the clock costs no host call: `zinc.exe` leaves the time in the last
+four bytes of each receive buffer (`Zinc_net.now_ms`), which took a request
+from 1.11 s to 1.01 s and steadied the ping.
 
 Two things were needed for TCP:
 

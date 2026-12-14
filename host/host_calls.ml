@@ -1014,9 +1014,16 @@ let run_more ~(output : output) ~environment ~system ~(image : Image.t) c name a
     return unit
   | "zinc_net_receive" ->
     let frame = (Option.value_exn !net).receive ~timeout_ms:(iarg 1) in
-    let n = Int.min (String.length frame) (bytes_length c (arg 0)) in
+    (* The last four bytes get the time, so that asking for it costs the
+       program no call of its own. *)
+    let room = bytes_length c (arg 0) - 4 in
+    let n = Int.min (String.length frame) room in
     for k = 0 to n - 1 do
       set_byte c (arg 0) k (Char.to_int frame.[k])
+    done;
+    let time = (Option.value_exn !net).time_ms () land 0x3FFF_FFFF in
+    for k = 0 to 3 do
+      set_byte c (arg 0) (room + k) ((time lsr (8 * k)) land 0xFF)
     done;
     return (val_int n)
   | "zinc_net_entropy" ->
@@ -1714,7 +1721,10 @@ let run ~(output : output) ~environment ?(system = no_system) ?image c name (arg
     (* (kind, layout, dims): 1-D only *)
     let dims = arg 2 in
     if size c dims <> 1 then raise (Unsupported "caml_ba_create: more than one dimension");
-    return (Bigarray.create c ~kind:(iarg 0) ~layout:(iarg 1) ~length:(int (field c dims 0)))
+    let length = int (field c dims 0) in
+    if length < 0
+    then Raise (invalid_argument c "Bigarray.create: negative dimension")
+    else return (Bigarray.create c ~kind:(iarg 0) ~layout:(iarg 1) ~length)
   | "caml_ba_get_1" | "caml_ba_unsafe_get_1" ->
     let ba = arg 0 in
     let i = Bigarray.index c ba (iarg 1) in
