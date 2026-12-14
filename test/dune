@@ -1,3 +1,6 @@
+; test/net is a dune project of its own (MirageOS libraries).
+(data_only_dirs net)
+
 (library
  (name zinc_fpga_test)
  (libraries zinc_isa zinc_fpga zinc_host zinc_sim hardcaml stdio unix)

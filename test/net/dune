@@ -1,0 +1,46 @@
+; A separate dune project (test/dune keeps the main one out), so that the
+; main project doesn't depend on MirageOS. Build in a switch with ethernet,
+; arp and tcpip installed:
+;   dune build --root test/net
+
+(library
+ (name zinc_net)
+ (modules zinc_net)
+ (foreign_stubs
+  (language c)
+  (names net_stubs)))
+
+; The frame link alone: ARP and ping answered by hand.
+
+(executable
+ (name echo)
+ (modes byte)
+ (modules echo)
+ (libraries zinc_net))
+
+; The MirageOS network libraries.
+
+(executable
+ (name stack)
+ (modes byte)
+ (modules stack netif)
+ (libraries
+  zinc_net
+  zinc_sleep
+  zinc_mtime
+  cstruct
+  lwt
+  ethernet
+  arp.mirage
+  tcpip.ipv4
+  tcpip.icmpv4
+  mirage-crypto-rng
+  digestif.ocaml)
+ (preprocess
+  no_preprocessing))
+
+(executable
+ (name checksum_test)
+ (modes byte)
+ (modules checksum_test)
+ (libraries cstruct tcpip.checksum))

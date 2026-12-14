@@ -1,0 +1,4 @@
+(library
+ (name zinc_sleep)
+ (implements mirage-sleep)
+ (libraries lwt mirage-mtime))

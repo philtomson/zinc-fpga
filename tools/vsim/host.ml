@@ -96,6 +96,7 @@ let () =
         |> List.filter_map ~f:(fun kv -> String.lsplit2 ~on:'=' kv)
     }
   in
+  Net_udp.init ();
   let calls = ref 0 in
   let rec loop () =
     match String.split (receive ()) ~on:' ' with

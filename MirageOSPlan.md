@@ -48,7 +48,8 @@ In order of how soon each is needed.
 - **C code.** `cstruct` is done (below). The cryptography libraries have far
   more C than it does, and are likely the largest job here.
 - **Floating-point operations go to the host**, at least one call each.
-- **No network interface.** The board has no Ethernet port. It does have a
+- **No network interface.** Frames go over the serial line (step 4). The
+  board has no Ethernet port. It does have a
   second USB-C port, labelled `FPGA`, wired to the FPGA's pins: nothing
   appears on the computer unless the design contains a USB device core. Any
   device also needs a way for OCaml code to reach it, which the core lacks.
@@ -87,6 +88,7 @@ hardware, and shows which C functions, 64-bit assumptions and missing
 primitives remain, and how fast it runs.
 
 Finished when the board answers a ping, then a small TCP or HTTP request.
+Ping is done (below); TCP is next.
 
 ### 5. A network interface on the second USB port
 
@@ -128,3 +130,26 @@ Views, `int8` reads and out-of-range indexes are host calls.
 `test/cstruct/header_test.ml` builds and parses IPv4 and UDP headers. It made
 about 70 host calls a packet and now makes none in its loop: 20,000 packets
 take about 13 s on the board, under 0.7 ms each.
+
+**Ping (first half of step 4).** MirageOS's Ethernet, ARP, IPv4 and ICMP
+libraries, unchanged, answer `ping` on the board. `test/net/stack.ml` is the
+program, with ZINC versions of `Mirage_net.S`, `mirage-sleep` and
+`mirage-mtime`. Frames travel as host calls to `zinc.exe`, over UDP on the
+computer, and `socat` joins that to a TAP device.
+
+Build in a switch with `ethernet`, `arp` and `tcpip`, then ping (no root
+needed; `sim` or `native` instead of `board` also work):
+
+    dune build --root test/net
+    test/net/ping.sh board test/net/_build/default/stack.bc
+
+| | |
+|---|---|
+| Startup to listening | about 80 s |
+| Ping round trip | about 150 ms |
+| Host calls per ping (counted in the simulator) | about 15: clock 5, `caml_ba_create` 5, checksum 2, frames 3 |
+| Host calls at startup (counted in the simulator) | about 2,800, mostly `Bytes.set_int16/32/64` |
+
+Before TCP: the random number generator in `stack.ml` is not secure, and
+`zinc.exe` computes the checksum. C functions that `mirage-crypto` calls as
+it starts are stubbed; its ciphers are not provided.

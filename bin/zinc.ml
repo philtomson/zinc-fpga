@@ -174,6 +174,7 @@ let run byte globals =
       }
     in
     Host_calls.State.reset ();
+    Net_udp.init ();
     link.send (Protocol.go ^ Protocol.await_packet);
     (* Run until the core stops, or the program calls exit. *)
     let rec next () =

@@ -1,9 +1,9 @@
 ; Host tools: bytecode reading, memory images, the board protocol and host
-; calls. Depends only on zinc_isa, Base and Stdio, not Hardcaml, so that the
+; calls. Depends only on zinc_isa, Base, Stdio and Unix, not Hardcaml, so that the
 ; zinc tool can be built on the Raspberry Pi.
 
 (library
  (name zinc_host)
- (libraries zinc_isa base stdio)
+ (libraries zinc_isa base stdio unix)
  (preprocess
   (pps ppx_jane)))

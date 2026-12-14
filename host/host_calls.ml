@@ -739,30 +739,40 @@ let lxm_next c ba =
 
 (* The bytes of a string as a little-endian integer, for the
    caml_{string,bytes}_{get,set}{16,32,64} primitives. *)
+(* A string's or bytes' length, and one byte of it, reading only the words
+   that hold them: a buffer can be large, and each read is a trip to the
+   board. *)
+let byte_at c v i = (c.memory.read_word (word_of v + (i / 4)) lsr (8 * (i % 4))) land 0xFF
+
+let bytes_length c v =
+  let size = Layout.header_size (c.memory.read_word (word_of v - 1)) in
+  (size * 4) - 1 - byte_at c v ((size * 4) - 1)
+;;
+
+(* Byte [i] of a string or bytes block. *)
+let set_byte c v i b =
+  let w = word_of v + (i / 4) in
+  let shift = 8 * (i % 4) in
+  let old = c.memory.read_word w in
+  c.memory.write_word w (old land lnot (0xFF lsl shift) lor ((b land 0xFF) lsl shift))
+;;
+
 let bytes_get c v ~pos ~n =
-  let str = string_value c v in
-  if pos < 0 || pos + n > String.length str
+  if pos < 0 || pos + n > bytes_length c v
   then None
   else
     Some
       (List.fold (List.init n ~f:Fn.id) ~init:0L ~f:(fun acc k ->
-         let shift = 8 * k in
-         let byte = Char.to_int str.[pos + k] in
-         Int64.(acc lor shift_left (of_int byte) shift)))
+         Int64.(acc lor shift_left (of_int (byte_at c v Stdlib.(pos + k))) Stdlib.(8 * k))))
 ;;
 
 let bytes_set c v ~pos ~n x =
-  let b = Bytes.of_string (string_value c v) in
-  if pos < 0 || pos + n > Bytes.length b
+  if pos < 0 || pos + n > bytes_length c v
   then false
   else (
     for k = 0 to n - 1 do
-      Bytes.set
-        b
-        (pos + k)
-        (Char.of_int_exn (Int64.to_int_trunc (Int64.shift_right_logical x (8 * k)) land 0xFF))
+      set_byte c v (pos + k) (Int64.to_int_trunc (Int64.shift_right_logical x (8 * k)) land 0xFF)
     done;
-    write_string c v (Bytes.to_string b);
     true)
 ;;
 
@@ -836,6 +846,16 @@ let no_system =
   }
 ;;
 
+(* Ethernet frames, for a network stack in the program (the externals in
+   test/net/zinc_net.ml). The tools that have a link set [net]. *)
+type net =
+  { send : string -> unit
+  ; receive : timeout_ms:int -> string (* "" if none arrives in time *)
+  ; time_ms : unit -> int (* from any fixed start *)
+  }
+
+let net : net option ref = ref None
+
 (* What lasts from one host call to the next: input channel buffers (by
    fd), and the code the toplevel compiles at run time (where the next
    piece goes, and the primitives its C_CALLs name). *)
@@ -869,14 +889,6 @@ let sys_error c msg =
 ;;
 
 let end_of_file c = predefined c 4
-
-(* Byte [i] of a string or bytes block. *)
-let set_byte c v i b =
-  let w = word_of v + (i / 4) in
-  let shift = 8 * (i % 4) in
-  let old = c.memory.read_word w in
-  c.memory.write_word w (old land lnot (0xFF lsl shift) lor ((b land 0xFF) lsl shift))
-;;
 
 let input_state fd =
   Hashtbl.find_or_add State.inputs fd ~default:(fun () ->
@@ -990,6 +1002,31 @@ let run_more ~(output : output) ~environment ~system ~(image : Image.t) c name a
     let strings = List.map entries ~f:(string c) in
     return (if List.is_empty strings then Layout.atom 0 else alloc c ~tag:0 strings)
   | "caml_sys_getcwd" -> return (string c (system.getcwd ()))
+  (* The network. A receive waits here, with the core stopped. *)
+  | ("zinc_net_send" | "zinc_net_receive" | "zinc_net_time_ms") when Option.is_none !net ->
+    Some (Raise (failure c "no network: set ZINC_NET"))
+  | "zinc_net_send" ->
+    let length = Int.min (iarg 1) (bytes_length c (arg 0)) in
+    let frame = String.init length ~f:(fun k -> Char.of_int_exn (byte_at c (arg 0) k)) in
+    (Option.value_exn !net).send frame;
+    return unit
+  | "zinc_net_receive" ->
+    let frame = (Option.value_exn !net).receive ~timeout_ms:(iarg 1) in
+    let n = Int.min (String.length frame) (bytes_length c (arg 0)) in
+    for k = 0 to n - 1 do
+      set_byte c (arg 0) k (Char.to_int frame.[k])
+    done;
+    return (val_int n)
+  | "zinc_net_time_ms" ->
+    return (val_int ((Option.value_exn !net).time_ms () land 0x3FFF_FFFF))
+  (* mirage-crypto, at start-up: no special instructions here, and no
+     hardware random numbers. *)
+  | "mc_detect_cpu_features" | "mc_entropy_detect" -> return unit
+  | "mc_cpu_rng_type" -> return (val_int 0)
+  (* Sizes and code paths it asks for before any cipher is used. *)
+  | "mc_poly1305_mac_size" -> return (val_int 16)
+  | "mc_ghash_key_size" | "mc_des_key_size" | "mc_poly1305_ctx_size" -> return (val_int 0)
+  | "mc_aes_mode" | "mc_ghash_mode" | "mc_misc_mode" -> return (val_int 0)
   | "caml_sys_time" | "caml_sys_time_include_children" -> return (float c (system.time ()))
   | "caml_sys_isatty" -> return (bool (system.isatty ~fd:(chan_fd 0)))
   | "caml_sys_getenv_opt" | "caml_sys_unsafe_getenv" ->
@@ -1844,6 +1881,31 @@ let run ~(output : output) ~environment ?(system = no_system) ?image c name (arg
         | r -> r)
     in
     return (val_int (go 0))
+  (* tcpip's Internet checksum (RFC 1071), of one Cstruct or of a list read
+     as one run of bytes. A Cstruct is [ buffer; offset; length ]. *)
+  | "mirage_tcpip_ones_complement_checksum" | "mirage_tcpip_ones_complement_checksum_list" ->
+    let sum = ref 0
+    and high = ref true in
+    let add cstruct =
+      let buffer = field c cstruct 0
+      and off = int (field c cstruct 1) in
+      for k = 0 to int (field c cstruct 2) - 1 do
+        let byte = Int64.to_int_trunc (Bigarray.read c buffer ~ofs:(off + k) ~n:1) land 0xFF in
+        sum := !sum + if !high then byte lsl 8 else byte;
+        high := not !high
+      done
+    in
+    let rec each l =
+      if not (Layout.is_int l)
+      then (
+        add (field c l 0);
+        each (field c l 1))
+    in
+    if String.is_suffix name ~suffix:"_list" then each (arg 0) else add (arg 0);
+    while !sum > 0xFFFF do
+      sum := (!sum land 0xFFFF) + (!sum lsr 16)
+    done;
+    return (val_int (lnot !sum land 0xFFFF))
   | "caml_check_alignment_bigstring" ->
     (* A bigarray's data is word aligned here. *)
     return (bool (iarg 1 % iarg 2 = 0))

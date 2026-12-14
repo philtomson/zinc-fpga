@@ -44,6 +44,18 @@ decode to the IP's `app_en`). `Ddr3_bridge` now keeps that decode in
 two registers; 104 MHz. Writing `latency_timer` on the host doesn't
 change the 6 ms round trip.
 
+### Ping over the serial line (MirageOS step 4)
+
+`test/net` answers ping with the MirageOS libraries (see MirageOSPlan.md).
+`zinc.exe` gained the frame calls (`ZINC_NET`, host/net_udp.ml), tcpip's
+checksum and mirage-crypto's start-up calls. First board runs never got to
+"listening": each `Bytes.set_int64` read and rewrote its whole buffer over
+serial (16 KB, 0.48 s a call, 2,048 times). The accessors now touch only the
+words involved. The simulator hid it, since its memory accesses are cheap.
+
+Recovery: after `zinc.exe` is killed mid-run, the next connection says the
+board didn't answer and the one after works.
+
 ### Numbers in buffers, and the DDR3 handshake timing
 
 The core does the 2/4/8-byte bigarray accesses and the byte swaps. The first
