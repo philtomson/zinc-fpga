@@ -225,6 +225,7 @@ module State = struct
     | Swap_hi
     | Num_custom
     | Num_length
+    | Num_trim
     | Num_check
     | Num_w0
     | Num_w1
@@ -561,6 +562,9 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
      words it may touch, and a value to store. [Swap] states use the size
      too. *)
   let num_size = vreg ~width:2 in
+  (* A byte access is to a string or bytes (with a 2, 4 or 8-byte size, in
+     [num_size]), not to a bigarray. *)
+  let num_object = flag () in
   let num_w0 = reg () in
   let num_w1 = reg () in
   let num_w2 = reg () in
@@ -1172,6 +1176,26 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
                  (is_primitive arg Primitive.[ String_get; Bytes_get ])
                  [ prim_index <-- long_val stk
                  ; prim_store <--. 0
+                 ; num_object <--. 0
+                 ; data_raddr <-- word_of accu.value -:. 1
+                 ; sm.set_next Prim_byte_header
+                 ]
+            @@ elif
+                 (is_primitive
+                    arg
+                    Primitive.
+                      [ Bytes_get16; Bytes_get32; Bytes_get64; String_get16; String_get32; String_get64 ])
+                 [ prim_index <-- long_val stk
+                 ; prim_store <--. 0
+                 ; num_object <--. 1
+                 ; num_size
+                   <-- mux2
+                         (is_primitive arg Primitive.[ Bytes_get16; String_get16 ])
+                         (of_int ~width:2 0)
+                         (mux2
+                            (is_primitive arg Primitive.[ Bytes_get32; String_get32 ])
+                            (of_int ~width:2 1)
+                            (of_int ~width:2 2))
                  ; data_raddr <-- word_of accu.value -:. 1
                  ; sm.set_next Prim_byte_header
                  ]
@@ -1193,6 +1217,7 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
                  (is_primitive arg Primitive.[ Ba_get16; Ba_get32; Ba_get64 ])
                  [ prim_index <-- long_val stk
                  ; prim_store <--. 0
+                 ; num_object <--. 0
                  ; num_size
                    <-- mux2
                          (arg ==:. Primitive.id Ba_get16)
@@ -1224,6 +1249,20 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
                  (arg ==:. Primitive.id Bytes_set)
                  [ prim_index <-- long_val stk
                  ; prim_store <--. 1
+                 ; num_object <--. 0
+                 ; data_raddr <-- word_of accu.value -:. 1
+                 ; sm.set_next Prim_byte_header
+                 ]
+            @@ elif
+                 (is_primitive arg Primitive.[ Bytes_set16; Bytes_set32; Bytes_set64 ])
+                 [ prim_index <-- long_val stk
+                 ; prim_store <--. 1
+                 ; num_object <--. 1
+                 ; num_size
+                   <-- mux2
+                         (arg ==:. Primitive.id Bytes_set16)
+                         (of_int ~width:2 0)
+                         (mux2 (arg ==:. Primitive.id Bytes_set32) (of_int ~width:2 1) (of_int ~width:2 2))
                  ; data_raddr <-- word_of accu.value -:. 1
                  ; sm.set_next Prim_byte_header
                  ]
@@ -1238,6 +1277,7 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
                  (is_primitive arg Primitive.[ Ba_set16; Ba_set32; Ba_set64 ])
                  [ prim_index <-- long_val stk
                  ; prim_store <--. 1
+                 ; num_object <--. 0
                  ; num_size
                    <-- mux2
                          (arg ==:. Primitive.id Ba_set16)
@@ -2444,8 +2484,15 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
             ; sm.set_next Prim_byte_last
             ] )
         ; ( Prim_byte_last
-          , [ c_s2 <-- sll c_s1.value 2 -:. 1 -: uresize (sel_top data_q 8) w
-            ; sm.set_next Prim_byte_check
+          , [ (* the length *)
+              c_s2 <-- sll c_s1.value 2 -:. 1 -: uresize (sel_top data_q 8) w
+            ; if_ num_object.value [ sm.set_next Num_trim ] [ sm.set_next Prim_byte_check ]
+            ] )
+        ; ( Num_trim
+          , [ (* as [Num_length]: the last index that fits *)
+              c_s2 <-- c_s2.value -: (mux num_size.value (List.map [ 2; 4; 8 ] ~f:(of_int ~width:w)))
+            ; prim_ok <--. 1
+            ; sm.set_next Num_check
             ] )
         ; ( Prim_byte_check
           , let address = accu.value +: prim_index.value in
@@ -2548,7 +2595,11 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
             ; sm.set_next Num_check
             ] )
         ; ( Num_check
-          , let address = accu.value +: prim_index.value +:. 16 in
+          , let address =
+              accu.value
+              +: prim_index.value
+              +: mux2 num_object.value (zero w) (of_int ~width:w 16)
+            in
             [ if_
                 (* an index below zero compares as a large one *)
                 (prim_ok.value &: ~:(msb c_s2.value) &: (prim_index.value <=: c_s2.value))

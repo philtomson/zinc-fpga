@@ -48,7 +48,7 @@ in for the primitives the core doesn't implement.
 | Function calls, pattern matching, integer arithmetic (including `Int32`, `Int64`, `Nativeint`) | The lexer's table-driven inner loop (splitting text into tokens) |
 | Memory allocation and garbage collection | Reading compiled library interfaces (`.cmi` files) |
 | Exceptions, effects, comparison, hashing | Other primitives not yet in the core |
-| Common cases of array and string access, `Array.make`, byte bigarrays; reading and writing numbers in bigarrays (as `Cstruct` does), byte swaps | Their other cases, and raising `Invalid_argument` |
+| Common cases of array and string access, `Array.make`, byte bigarrays; reading and writing numbers in bigarrays (as `Cstruct` does) and in `Bytes`, byte swaps | Their other cases, and raising `Invalid_argument` |
 
 The host tool doesn't understand what you type; it answers the core's
 requests. Each request is at least one round trip over the serial line

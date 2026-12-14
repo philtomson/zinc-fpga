@@ -27,6 +27,13 @@ let connect ~local ~peer =
               let n = Unix.recv socket buffer 0 (Bytes.length buffer) [] in
               Bytes.To_string.sub buffer ~pos:0 ~len:n)
       ; time_ms = (fun () -> Float.iround_down_exn ((Unix.gettimeofday () -. start) *. 1000.))
+      ; entropy =
+          (fun n ->
+            Stdio.In_channel.with_file "/dev/urandom" ~f:(fun random ->
+              let bytes = Bytes.create n in
+              match Stdio.In_channel.really_input random ~buf:bytes ~pos:0 ~len:n with
+              | Some () -> Bytes.to_string bytes
+              | None -> failwith "/dev/urandom ended"))
       }
 ;;
 

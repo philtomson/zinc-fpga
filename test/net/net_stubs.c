@@ -8,6 +8,7 @@
 #include <sys/select.h>
 #include <sys/socket.h>
 #include <time.h>
+#include <unistd.h>
 #include <caml/fail.h>
 #include <caml/mlvalues.h>
 
@@ -47,6 +48,11 @@ value zinc_net_receive(value buf, value timeout_ms) {
   if (select(sock + 1, &set, NULL, NULL, &t) <= 0) return Val_long(0);
   n = recv(sock, Bytes_val(buf), caml_string_length(buf), 0);
   return Val_long(n < 0 ? 0 : n);
+}
+
+value zinc_net_entropy(value buf) {
+  if (getentropy(Bytes_val(buf), caml_string_length(buf))) caml_failwith("getentropy");
+  return Val_unit;
 }
 
 value zinc_net_time_ms(value unit) {

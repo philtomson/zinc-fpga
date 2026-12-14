@@ -560,3 +560,9 @@
  (deps bigstring_test.ml)
  (action
   (run %{bin:ocamlc} %{deps} -o %{targets})))
+
+(rule
+ (targets bytes_test.byte)
+ (deps bytes_test.ml)
+ (action
+  (run %{bin:ocamlc} %{deps} -o %{targets})))

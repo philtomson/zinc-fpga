@@ -88,7 +88,7 @@ hardware, and shows which C functions, 64-bit assumptions and missing
 primitives remain, and how fast it runs.
 
 Finished when the board answers a ping, then a small TCP or HTTP request.
-Ping is done (below); TCP is next.
+Done: see below.
 
 ### 5. A network interface on the second USB port
 
@@ -131,25 +131,39 @@ Views, `int8` reads and out-of-range indexes are host calls.
 about 70 host calls a packet and now makes none in its loop: 20,000 packets
 take about 13 s on the board, under 0.7 ms each.
 
-**Ping (first half of step 4).** MirageOS's Ethernet, ARP, IPv4 and ICMP
-libraries, unchanged, answer `ping` on the board. `test/net/stack.ml` is the
-program, with ZINC versions of `Mirage_net.S`, `mirage-sleep` and
-`mirage-mtime`. Frames travel as host calls to `zinc.exe`, over UDP on the
-computer, and `socat` joins that to a TAP device.
+**Ping and HTTP over the serial line (step 4).** MirageOS's Ethernet, ARP,
+IPv4, ICMP and TCP libraries, unchanged, answer `ping` and serve a page on
+the board. `test/net/stack.ml` is the program, with ZINC versions of
+`Mirage_net.S`, `mirage-sleep` and `mirage-mtime`. Frames travel as host calls
+to `zinc.exe`, over UDP on the computer, and `socat` joins that to a TAP
+device. The page is hand-written HTTP, not `cohttp`.
 
-Build in a switch with `ethernet`, `arp` and `tcpip`, then ping (no root
-needed; `sim` or `native` instead of `board` also work):
+Build in a switch with `ethernet`, `arp` and `tcpip`, then ping or fetch (no
+root needed; `sim` or `native` instead of `board` also work). `board` uses
+`zinc.exe` and the loaded bitstream as they are, so rebuild them in the main
+project's switch after changing the host or the core:
 
     dune build --root test/net
     test/net/ping.sh board test/net/_build/default/stack.bc
+    test/net/ping.sh board test/net/_build/default/stack.bc curl http://10.0.0.2/
 
-| | |
+| On the board | |
 |---|---|
-| Startup to listening | about 80 s |
-| Ping round trip | about 150 ms |
-| Host calls per ping (counted in the simulator) | about 15: clock 5, `caml_ba_create` 5, checksum 2, frames 3 |
-| Host calls at startup (counted in the simulator) | about 2,800, mostly `Bytes.set_int16/32/64` |
+| Startup to listening | about 10 s |
+| Ping round trip | about 150 ms, sometimes several times that |
+| Page request | 1.2 s; 1.8 s each when one follows another |
 
-Before TCP: the random number generator in `stack.ml` is not secure, and
-`zinc.exe` computes the checksum. C functions that `mirage-crypto` calls as
-it starts are stubbed; its ciphers are not provided.
+Two things were needed for TCP:
+
+- **`Bytes` numbers in the core.** The random generator TCP uses (HMAC-DRBG
+  over SHA-256) reads and writes `Bytes` 32 and 64 bits at a time. Each was a
+  host call: in the simulator, 16,482 at startup and 5,574 per request, and
+  245 and 89 with the accesses in the core.
+- **Dropping repeated SYNs.** The board can take over a second to answer, so
+  the computer sends its SYN again. `tcpip` 9.0.1 then opens a second
+  half-open connection in place of the first, and the request is never read.
+  Every second request failed. `stack.ml` drops the repeat.
+
+Still to do before using it for anything real: `zinc.exe` computes the
+checksum and supplies the generator's seed, and `mirage-crypto`'s ciphers are
+not provided.

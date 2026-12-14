@@ -44,6 +44,15 @@ decode to the IP's `app_en`). `Ddr3_bridge` now keeps that decode in
 two registers; 104 MHz. Writing `latency_timer` on the host doesn't
 change the 6 ms round trip.
 
+### HTTP over the serial line, and Bytes numbers in the core
+
+TCP on the board first never got to "listening": HMAC-DRBG made 16,000 host
+calls for `Bytes` get/set. The core now does them (`Num_trim` and the
+`num_object` flag reuse the bigstring states): controller 100.8 MHz, core
+16.1 MHz. Then every second request hung: a retransmitted SYN makes tcpip
+9.0.1 replace the pending connection with a new ISN. `stack.ml` drops repeats.
+Debug with tcpdump inside ping.sh's namespace (`-Z root`).
+
 ### Ping over the serial line (MirageOS step 4)
 
 `test/net` answers ping with the MirageOS libraries (see MirageOSPlan.md).

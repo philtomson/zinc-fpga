@@ -1,8 +1,11 @@
 #!/bin/sh
-# Ping a program on ZINC (or under ocamlrun) from this computer, in a private
-# network namespace, so that no root access is needed:
+# Talk to a program on ZINC (or under ocamlrun) from this computer, in a
+# private network namespace, so that no root access is needed:
 #
-#   test/net/ping.sh board|sim|native PROG.byte [PING ARGS...]
+#   test/net/ping.sh board|sim|native PROG.byte [PING ARGS... | COMMAND...]
+#
+# With nothing, or arguments starting with -, it pings; otherwise it runs the
+# command, e.g.  curl -s http://10.0.0.2/
 #
 # socat gives the namespace a TAP device, 10.0.0.1/24, and carries its frames
 # to the program over UDP. The program is 10.0.0.2.
@@ -15,6 +18,7 @@ how=$1
 prog=$2
 shift 2
 [ $# -gt 0 ] || set -- -c 5 -W 20
+case $1 in -*) set -- ping "$@" 10.0.0.2 ;; esac
 ip link set lo up
 sysctl -qw net.ipv6.conf.all.disable_ipv6=1 net.ipv6.conf.default.disable_ipv6=1
 socat TUN:10.0.0.1/24,tun-name=tap0,tun-type=tap,iff-no-pi,iff-up \
@@ -36,6 +40,6 @@ for _ in $(seq 600); do
   kill -0 $program 2>/dev/null || break
   sleep 0.5
 done
-ping "$@" 10.0.0.2 || echo "ping failed"
+"$@" || echo "$1 failed ($?)"
 echo "--- the program:"
 grep -v '^\[hc' "$log" | tail -n 20

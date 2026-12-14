@@ -67,6 +67,16 @@ type t =
   | Ba_set16
   | Ba_set32
   | Ba_set64
+  (* The same on bytes and strings. *)
+  | Bytes_get16
+  | Bytes_get32
+  | Bytes_get64
+  | String_get16
+  | String_get32
+  | String_get64
+  | Bytes_set16
+  | Bytes_set32
+  | Bytes_set64
 [@@deriving compare, enumerate, equal, sexp_of]
 
 let name = function
@@ -127,6 +137,15 @@ let name = function
   | Ba_set16 -> "caml_ba_uint8_set16"
   | Ba_set32 -> "caml_ba_uint8_set32"
   | Ba_set64 -> "caml_ba_uint8_set64"
+  | Bytes_get16 -> "caml_bytes_get16"
+  | Bytes_get32 -> "caml_bytes_get32"
+  | Bytes_get64 -> "caml_bytes_get64"
+  | String_get16 -> "caml_string_get16"
+  | String_get32 -> "caml_string_get32"
+  | String_get64 -> "caml_string_get64"
+  | Bytes_set16 -> "caml_bytes_set16"
+  | Bytes_set32 -> "caml_bytes_set32"
+  | Bytes_set64 -> "caml_bytes_set64"
 ;;
 
 let id t = Option.value_exn (List.findi all ~f:(fun _ p -> equal p t)) |> fst

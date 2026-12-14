@@ -852,6 +852,7 @@ type net =
   { send : string -> unit
   ; receive : timeout_ms:int -> string (* "" if none arrives in time *)
   ; time_ms : unit -> int (* from any fixed start *)
+  ; entropy : int -> string (* that many random bytes, fit for seeding *)
   }
 
 let net : net option ref = ref None
@@ -1003,7 +1004,8 @@ let run_more ~(output : output) ~environment ~system ~(image : Image.t) c name a
     return (if List.is_empty strings then Layout.atom 0 else alloc c ~tag:0 strings)
   | "caml_sys_getcwd" -> return (string c (system.getcwd ()))
   (* The network. A receive waits here, with the core stopped. *)
-  | ("zinc_net_send" | "zinc_net_receive" | "zinc_net_time_ms") when Option.is_none !net ->
+  | ("zinc_net_send" | "zinc_net_receive" | "zinc_net_time_ms" | "zinc_net_entropy")
+    when Option.is_none !net ->
     Some (Raise (failure c "no network: set ZINC_NET"))
   | "zinc_net_send" ->
     let length = Int.min (iarg 1) (bytes_length c (arg 0)) in
@@ -1017,6 +1019,10 @@ let run_more ~(output : output) ~environment ~system ~(image : Image.t) c name a
       set_byte c (arg 0) k (Char.to_int frame.[k])
     done;
     return (val_int n)
+  | "zinc_net_entropy" ->
+    let bytes = (Option.value_exn !net).entropy (bytes_length c (arg 0)) in
+    String.iteri bytes ~f:(fun k byte -> set_byte c (arg 0) k (Char.to_int byte));
+    return unit
   | "zinc_net_time_ms" ->
     return (val_int ((Option.value_exn !net).time_ms () land 0x3FFF_FFFF))
   (* mirage-crypto, at start-up: no special instructions here, and no
