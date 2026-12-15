@@ -45,6 +45,7 @@ module O = struct
     ; ddr_reading : 'a (* two in the top level *)
     ; addr : 'a [@bits 29]
     ; wr_data : 'a [@bits 256]
+    ; init_done : 'a (* the bridge has verified the memory (DRAM domain); the AE350's arbiter waits for it *)
     }
   [@@deriving hardcaml]
 end
@@ -165,5 +166,6 @@ let create (i : _ I.t) : _ O.t =
   ; ddr_reading = bridge.reading
   ; addr = bridge.addr
   ; wr_data = bridge.wr_data
+  ; init_done = bridge.init_done
   }
 ;;

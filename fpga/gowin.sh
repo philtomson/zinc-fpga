@@ -67,8 +67,8 @@ case "$design" in
       { echo '`define ZINC_AE350'; cat "$here/tang_ddr_top.v"; } > "$out/wrapper.v"
       sed "s#\"alive.hex\"#\"$out/alive.hex\"#" "$ae/ae350_side.v" > "$out/ae350_side.v"
       cat "$here/tang_ddr.sdc" "$ae/ae350.sdc" > "$out/all.sdc"
-      cat "$here/tang_ddr.cst" "$ae/ae350.cst" > "$out/all.cst"
-      SRCS="$out/wrapper.v:$out/ae350_side.v:$ae/ae350_axil.v:$out/all.sdc:$out/top.v"
+      grep -v "ddr_cmd_en_lut\|ddr_wr_data_en_lut" "$here/tang_ddr.cst" | cat - "$ae/ae350.cst" > "$out/all.cst"   # those two LUTs are the arbiter's here
+      SRCS="$out/wrapper.v:$out/ae350_side.v:$ae/ae350_axil.v:$ae/ddr3_share.v:$ae/ae350_ddr3_ahb.v:$out/all.sdc:$out/top.v"
       SRCS="$SRCS:$TANG_DDR_IP/ddr3_memory_interface/ddr3_memory_interface.v"
       SRCS="$SRCS:$TANG_DDR_IP/gowin_pll/gowin_pll.v:$TANG_DDR_IP/gowin_pll/gowin_pll_mod.v:$TANG_DDR_IP/gowin_pll/pll_init.v"
       SRCS="$SRCS:$out/all.cst"

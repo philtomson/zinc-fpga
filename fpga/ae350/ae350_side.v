@@ -1,7 +1,8 @@
 // The GW5AST's hard RISC-V (the AE350) beside the ZINC machine, in the
 // tang_ddr_ae350 design: its PLL, reset, boot ROM and a small slave on its
 // fabric window (a counter at 0xE800_0000, 4 KB of RAM at 0xE800_1000).
-// It doesn't yet reach the DDR3 or the machine. Adapted from the Tang Console
+// Its data memory (0x0000_0000-0x7FFF_FFFF) is the DDR3, through ddr3_share.v
+// (a 128 MiB window of it, which wraps); it doesn't yet reach the machine. Adapted from the Tang Console
 // demo in c_parser_hotwright (see ae350_axil.v).
 module ae350_side #(
     parameter ROM = "alive.hex"           // gowin.sh makes this an absolute path
@@ -9,7 +10,17 @@ module ae350_side #(
     input  wire clk,                      // the board's 50 MHz
     input  wire uart_rx,
     input  wire zinc_tx,
-    output wire uart_tx
+    output wire uart_tx,
+    // the core's data-memory port (DDR_H*), in the DDR3 controller's clock domain
+    input  wire        ddr_clk,
+    output wire [31:0] ddr_haddr,
+    output wire [1:0]  ddr_htrans,
+    output wire        ddr_hwrite,
+    output wire [2:0]  ddr_hsize,
+    output wire [63:0] ddr_hwdata,
+    input  wire [63:0] ddr_hrdata,
+    input  wire        ddr_hready,
+    input  wire        ddr_hresp
 );
     // The CPU's PLL must be at PLL_R[0] (ae350.cst): 800 MHz core, 50 MHz bus.
     wire ae_core_clk, ae_clk, ae_lock;
@@ -28,14 +39,17 @@ module ae350_side #(
     reg  awready = 0, wready = 0, bvalid = 0, arready = 0, rvalid = 0;
     reg  [31:0] rdata = 0, cnt = 0;
     wire        cpu_txd;
-    ae350_axil #(.INIT_FILE(ROM), .ROM_AW(10)) cpu (
+    ae350_axil #(.INIT_FILE(ROM), .ROM_AW(10), .DDR(1)) cpu (
         .core_clk(ae_core_clk), .m_axi_aclk(ae_clk), .m_axi_aresetn(ae_rstn),
         .m_axi_awaddr(awaddr), .m_axi_awvalid(awvalid), .m_axi_awready(awready),
         .m_axi_wdata(wdata), .m_axi_wstrb(wstrb), .m_axi_wvalid(wvalid), .m_axi_wready(wready),
         .m_axi_bresp(2'b00), .m_axi_bvalid(bvalid), .m_axi_bready(bready),
         .m_axi_araddr(araddr), .m_axi_arvalid(arvalid), .m_axi_arready(arready),
         .m_axi_rdata(rdata), .m_axi_rresp(2'b00), .m_axi_rvalid(rvalid), .m_axi_rready(rready),
-        .irq(16'h0), .uart1_txd(cpu_txd), .uart1_rxd(uart_rx), .cpu_wfi());
+        .irq(16'h0), .uart1_txd(cpu_txd), .uart1_rxd(uart_rx), .cpu_wfi(),
+        .ddr_clk(ddr_clk), .ddr_haddr(ddr_haddr), .ddr_htrans(ddr_htrans), .ddr_hburst(),
+        .ddr_hprot(), .ddr_hwrite(ddr_hwrite), .ddr_hsize(ddr_hsize), .ddr_hwdata(ddr_hwdata),
+        .ddr_hrdata(ddr_hrdata), .ddr_hready(ddr_hready), .ddr_hresp(ddr_hresp));
 
     reg  [7:0]  ram0 [0:1023], ram1 [0:1023], ram2 [0:1023], ram3 [0:1023];
     reg  [31:0] ram_q;

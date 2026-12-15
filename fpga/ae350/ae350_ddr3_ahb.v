@@ -1,5 +1,6 @@
 // Copied from c_parser_hotwright (blocks/processors/gowin-ae350/ae350_ddr3_ahb.v)
-// with one addition: the [req] output, which says a command is waiting for
+// with two additions: the READ_BUFFER parameter (0 drops the 256-bit buffer,
+// 700 flip-flops and a lookup that the routing could not afford) and the [req] output, which says a command is waiting for
 // the DDR3 port, for the arbiter in ddr3_share.v.
 //
 // ae350_ddr3_ahb -- the AE350's data-memory port (DDR_H*, a 64-bit AHB-Lite
@@ -40,7 +41,8 @@
 `timescale 1ns / 1ps
 
 module ae350_ddr3_ahb #(
-    parameter ADDR_BITS = 30                  // bytes of DDR3 mapped: 2**30 = 1 GiB
+    parameter ADDR_BITS = 30,                 // bytes of DDR3 mapped: 2**30 = 1 GiB
+    parameter READ_BUFFER = 1                 // 0: no one-line read buffer (every read goes to the DDR3)
 ) (
     input  wire         clk,                  // the AE350's DDR_CLK and the IP's clk_out
     input  wire         rstn,                 // synchronous to clk
@@ -107,7 +109,7 @@ module ae350_ddr3_ahb #(
     endfunction
 
     wire accept = hready && htrans[1];        // NONSEQ or SEQ; IDLE and BUSY carry nothing
-    wire hit    = line_ok && a_q[ADDR_BITS-1:5] == line_tag;
+    wire hit    = READ_BUFFER != 0 && line_ok && a_q[ADDR_BITS-1:5] == line_tag;
 
     always @(posedge clk) begin
         if (!rstn) begin

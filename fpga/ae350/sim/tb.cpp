@@ -117,7 +117,8 @@ int main(int argc, char **argv) {
     if (b_phase == 2) {
       if (b_cur.wr) t->hwdata = b_cur.data;
     }
-    if (b_phase == 0 && hready && chance(60)) {
+    bool issuing = cyc < cycles - 4000;                // then drain, so the memories can be compared
+    if (b_phase == 0 && hready && issuing && chance(60)) {
       static const int sizes[4] = {1, 2, 4, 8};
       int lg = rnd() % 4; int size = sizes[lg];
       uint32_t a = (rnd() % (B_BYTES / size)) * size;
@@ -134,7 +135,7 @@ int main(int argc, char **argv) {
     }
     // (the write data is set in the cycle after the address phase: see b_phase == 2 above)
     // ---- master A's request, on the core clock
-    if (core_edge && !a_busy && !a_wait_data && chance(50)) {
+    if (core_edge && !a_busy && !a_wait_data && issuing && chance(50)) {
       a_line = rnd() % A_LINES; a_we = chance(45);
       if (a_we) { for (auto &b : a_wdata) b = rnd(); a_ref[a_line] = a_wdata;
         uint8_t tmp[32]; memcpy(tmp, a_wdata.data(), 32); set_wide(t->mem_wdata.data(), 32, tmp); }

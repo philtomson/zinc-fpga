@@ -74,6 +74,52 @@ module top (
     wire [255:0] rd_data;
     wire        calib_raw;
 
+`ifdef ZINC_AE350
+    // The OCaml machine and the AE350 share the DDR3 port (fpga/ae350/ddr3_share.v):
+    // the machine's handshake comes through the arbiter.
+    wire        z_cmd_ready, z_wr_data_rdy, z_rd_data_valid, z_init_done;
+    wire [2:0]  z_cmd;
+    wire [28:0] z_addr;
+    wire [255:0] z_wr_data;
+    wire        wr_data_en_unused;
+    zinc_tang_ddr zinc (
+        .clk(clk),
+        .uart_rx(uart_rx),
+        .uart_tx(zinc_tx),
+        .led(led),
+        .pmod_seg(seg),
+        .pmod_sel(sel),
+        .dram_clock(clk_x1),
+        .dram_clear(~urst_n),
+        .calib_done(calib_raw),
+        .dram_cmd_ready(z_cmd_ready),
+        .dram_wr_data_rdy(z_wr_data_rdy),
+        .dram_rd_data_valid(z_rd_data_valid),
+        .dram_rd_data(rd_data),
+        .cmd(z_cmd),
+        .ddr_writing(ddr_writing),
+        .ddr_reading(ddr_reading),
+        .addr(z_addr),
+        .wr_data(z_wr_data),
+        .init_done(z_init_done)
+    );
+    wire [31:0] ddr_mask;
+    wire [31:0] dh_addr, dh_hwdata_unused; wire [1:0] dh_trans; wire dh_write; wire [2:0] dh_size;
+    wire [63:0] dh_wdata, dh_rdata; wire dh_ready, dh_resp; wire [2:0] dh_st; wire b_owns;
+    ddr3_share share (
+        .clk(clk_x1), .rst(~urst_n), .calib(calib_raw),
+        .a_init_done(z_init_done), .a_writing(ddr_writing), .a_reading(ddr_reading),
+        .a_cmd(z_cmd), .a_addr(z_addr), .a_wr_data(z_wr_data),
+        .a_cmd_ready(z_cmd_ready), .a_wr_data_rdy(z_wr_data_rdy),
+        .a_rd_data_valid(z_rd_data_valid),
+        .haddr(dh_addr), .htrans(dh_trans), .hwrite(dh_write), .hsize(dh_size),
+        .hwdata(dh_wdata), .hrdata(dh_rdata), .hready(dh_ready), .hresp(dh_resp),
+        .dbg_st(dh_st),
+        .cmd_ready(cmd_ready), .wr_data_rdy(wr_data_rdy),
+        .rd_data(rd_data), .rd_data_valid(rd_data_valid),
+        .cmd(cmd), .cmd_en(cmd_en), .addr(addr), .wr_data(wr_data),
+        .wr_data_en(wr_data_en), .wr_data_mask(ddr_mask), .b_owns(b_owns));
+`else
     zinc_tang_ddr zinc (
         .clk(clk),
         .uart_rx(uart_rx),
@@ -92,7 +138,8 @@ module top (
         .ddr_writing(ddr_writing),
         .ddr_reading(ddr_reading),
         .addr(addr),
-        .wr_data(wr_data)
+        .wr_data(wr_data),
+        .init_done()
     );
 
     // The controller's copy of the bridge's handshake (Ddr3_bridge):
@@ -107,13 +154,18 @@ module top (
     LUT3 #(.INIT(8'h80)) ddr_wr_data_en_lut (
         .I0(ddr_writing), .I1(cmd_ready), .I2(wr_data_rdy),
         .F(wr_data_en));
+    wire [31:0] ddr_mask = 32'd0;
+`endif
     assign led_V13 = led;
     assign pmod_seg = seg;
     assign pmod_sel = sel;
 `ifdef ZINC_AE350
     // The hard RISC-V, which shares the serial pin (fpga/ae350).
     ae350_side side (.clk(clk), .uart_rx(uart_rx),
-                     .zinc_tx(zinc_tx), .uart_tx(uart_tx));
+                     .zinc_tx(zinc_tx), .uart_tx(uart_tx),
+                     .ddr_clk(clk_x1), .ddr_haddr(dh_addr), .ddr_htrans(dh_trans),
+                     .ddr_hwrite(dh_write), .ddr_hsize(dh_size), .ddr_hwdata(dh_wdata),
+                     .ddr_hrdata(dh_rdata), .ddr_hready(dh_ready), .ddr_hresp(dh_resp));
 `else
     assign uart_tx = zinc_tx;
 `endif
@@ -127,7 +179,7 @@ module top (
         .cmd_ready(cmd_ready), .cmd(cmd),
         .cmd_en(cmd_en), .addr(addr),
         .wr_data_rdy(wr_data_rdy), .wr_data(wr_data), .wr_data_en(wr_data_en),
-        .wr_data_end(1'b1), .wr_data_mask(32'd0),
+        .wr_data_end(1'b1), .wr_data_mask(ddr_mask),
         .rd_data(rd_data), .rd_data_valid(rd_data_valid), .rd_data_end(),
         .sr_req(1'b0), .ref_req(1'b0), .sr_ack(), .ref_ack(), .burst(1'b0),
         .O_ddr_addr(ddr_addr), .O_ddr_ba(ddr_bank), .O_ddr_cs_n(ddr_cs),

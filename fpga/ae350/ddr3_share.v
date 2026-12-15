@@ -27,6 +27,7 @@
 
 module ddr3_share #(
     parameter B_ADDR_BITS   = 27,
+    parameter B_READ_BUFFER = 0,              // see ae350_ddr3_ahb
     parameter [28:0] B_BASE_WORDS = 29'h0400_0000     // byte 256 MiB, in 32-bit words
 ) (
     input  wire         clk,                  // the IP's clk_out
@@ -95,7 +96,7 @@ module ddr3_share #(
     wire [255:0] b_wr_data;
     wire [31:0]  b_mask;
     wire         b_end_unused;
-    ae350_ddr3_ahb #(.ADDR_BITS(B_ADDR_BITS)) ahb (
+    ae350_ddr3_ahb #(.ADDR_BITS(B_ADDR_BITS), .READ_BUFFER(B_READ_BUFFER)) ahb (
         .clk(clk), .rstn(~rst), .calib(b_go),
         .haddr(haddr), .htrans(htrans), .hwrite(hwrite), .hsize(hsize),
         .hwdata(hwdata), .hrdata(hrdata), .hready(hready), .hresp(hresp),
