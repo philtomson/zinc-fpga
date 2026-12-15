@@ -153,12 +153,14 @@ project's switch after changing the host or the core:
 | On the board | |
 |---|---|
 | Startup to listening | about 10 s |
-| Ping round trip | about 135 ms |
-| Page request | about 1.0 s, with requests 2 s apart |
+| Ping round trip | about 73 ms |
+| Page request | about 0.57 s (the first about 0.64 s), with requests 2 s apart |
 
 Reading the clock costs no host call: `zinc.exe` leaves the time in the last
 four bytes of each receive buffer (`Zinc_net.now_ms`), which took a request
-from 1.11 s to 1.01 s and steadied the ping.
+from 1.11 s to 1.01 s and steadied the ping. The faster DDR3 bridge and the
+three calls moved into the core then took a request to 0.57 s and the ping to
+73 ms (measured on the 32 KB-cache build, with and without the AE350).
 
 Two things were needed for TCP:
 
