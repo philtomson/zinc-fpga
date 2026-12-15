@@ -1,7 +1,10 @@
 /* alive.c -- proof that the AE350 is running: asked with the bytes "AE350?" on
  * the board's serial port (115200 8N1, see ask.sh), it prints its ISA and a
  * count that has gone out to the FPGA's logic and come back. Asked "DDR3?" it
- * tests the DDR3 it shares with the OCaml machine (ddr3_share.v).
+ * tests the DDR3 it shares with the OCaml machine (ddr3_share.v). "LOAD!"
+ * and a 4-byte little-endian length, then that many bytes, loads a program
+ * into the DDR3 at address 0 and runs it (rt/load.py); the program comes back
+ * here by jumping to the ROM when it is done.
  * Adapted from hello.c in c_parser_hotwright.
  */
 #include <stdint.h>
@@ -65,6 +68,32 @@ static void puthex(uint32_t v)
 
 static uint32_t count;                  /* in .bss: checks crt0 cleared it */
 
+static int getch_wait(void)
+{
+    int c;
+    while ((c = getch()) < 0)
+        ;
+    return c;
+}
+
+/* The DDR3 window starts at address 0: put the bytes there, and go. The caches
+ * are off at reset and the loaded program turns them on itself. */
+static void load_and_run(void)
+{
+    uint32_t n = 0, w = 0;
+    volatile uint32_t *m = (volatile uint32_t *)0;
+    for (int i = 0; i < 4; i++) n |= (uint32_t)getch_wait() << (8 * i);
+    for (uint32_t i = 0; i < n; i++) {
+        w |= (uint32_t)getch_wait() << (8 * (i & 3));
+        if ((i & 3) == 3 || i == n - 1) { m[i >> 2] = w; w = 0; }
+    }
+    puts_("LOADED "); puthex(n); puts_("\n");
+    while (!(UREG(LSR) & 0x40))                    /* sent before the program starts */
+        ;
+    __asm__ volatile (".word 0x0000100f");         /* fence.i */
+    ((void (*)(void))0)();
+}
+
 /* The AE350's data memory, 0x0000_0000-0x7FFF_FFFF, is the DDR3: a 128 MiB
  * window of it that wraps, which the OCaml machine does not use. */
 #define DDR3        ((volatile uint32_t *)0x00000000u)
@@ -108,8 +137,8 @@ static uint32_t ddr3_test(int verbose, uint32_t key)
  * noise at the wrong baud rate: ignore everything but the six bytes "AE350?". */
 int main(void)
 {
-    static const char token[] = "AE350?", token2[] = "DDR3?", token3[] = "SOAK?";
-    int matched = 0, matched2 = 0, matched3 = 0;
+    static const char token[] = "AE350?", token2[] = "DDR3?", token3[] = "SOAK?", token4[] = "LOAD!";
+    int matched = 0, matched2 = 0, matched3 = 0, matched4 = 0;
     uint32_t soak = 0, soak_runs = 0, soak_bad = 0;
     uint32_t spin = 0;
 
@@ -120,6 +149,8 @@ int main(void)
             matched = (c == token[matched]) ? matched + 1 : (c == token[0]);
             matched2 = (c == token2[matched2]) ? matched2 + 1 : (c == token2[0]);
             matched3 = (c == token3[matched3]) ? matched3 + 1 : (c == token3[0]);
+            matched4 = (c == token4[matched4]) ? matched4 + 1 : (c == token4[0]);
+            if (matched4 == 5) { matched4 = 0; load_and_run(); }
             if (matched2 == 5) { matched2 = 0; ddr3_test(1, 0); }
             if (matched3 == 5) { matched3 = 0; soak = 1; }   /* from now on, test the DDR3 over and over, silently */
             if (matched == 6) {

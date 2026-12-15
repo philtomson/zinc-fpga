@@ -1,0 +1,47 @@
+#!/usr/bin/env python3
+"""load.py IMAGE.bin [PORT]: send a program to the AE350's boot ROM ("LOAD!", its
+length, the bytes), which puts it in the DDR3 at address 0 and runs it, then
+show what the program prints on the serial port (115200 8N1) until it has been
+quiet for QUIET seconds (default 3), or the program exits."""
+import os, select, struct, sys, termios, time
+
+image = open(sys.argv[1], "rb").read()
+port = sys.argv[2] if len(sys.argv) > 2 else "/dev/ttyUSB1"
+quiet = float(os.environ.get("QUIET", "3"))
+
+fd = os.open(port, os.O_RDWR | os.O_NOCTTY)
+a = termios.tcgetattr(fd)
+a[0] = 0; a[1] = 0; a[2] = termios.CS8 | termios.CREAD | termios.CLOCAL; a[3] = 0
+a[4] = a[5] = termios.B115200
+a[6][termios.VMIN] = 0; a[6][termios.VTIME] = 0
+termios.tcsetattr(fd, termios.TCSANOW, a)
+
+def drain(seconds):
+    out = b""
+    end = time.time() + seconds
+    while time.time() < end:
+        if select.select([fd], [], [], 0.05)[0]:
+            out += os.read(fd, 4096)
+    return out
+
+drain(0.3)
+msg = b"LOAD!" + struct.pack("<I", len(image)) + image
+t0 = time.time()
+sent = 0
+while sent < len(msg):
+    sent += os.write(fd, msg[sent:sent + 256])
+    if sent % 65536 < 256:
+        print("\r%d / %d bytes" % (sent, len(msg)), end="", file=sys.stderr, flush=True)
+termios.tcdrain(fd)
+print("\nsent %d bytes in %.1f s" % (len(msg), time.time() - t0), file=sys.stderr)
+
+buf = b""
+last = time.time()
+while time.time() - last < quiet:
+    if select.select([fd], [], [], 0.1)[0]:
+        d = os.read(fd, 4096)
+        buf += d
+        last = time.time()
+        sys.stdout.write(d.decode("latin-1")); sys.stdout.flush()
+        if b"[exit" in buf and buf.rstrip().endswith(b"]"):
+            break

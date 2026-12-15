@@ -9,20 +9,23 @@
 #include <errno.h>
 #include <signal.h>
 #include <stdlib.h>
+#include <stdint.h>
 
 int pthread_mutexattr_init(pthread_mutexattr_t *a) { (void)a; return 0; }
 int pthread_mutexattr_destroy(pthread_mutexattr_t *a) { (void)a; return 0; }
 int pthread_mutexattr_settype(pthread_mutexattr_t *a, int t) { (void)a; (void)t; return 0; }
 
-/* A mutex is a lock count: locking twice would deadlock on a real one, and
- * here it is a bug worth stopping on. */
+/* A mutex is one word, LOCKED while held: locking it twice would deadlock a
+ * real one, and here it is a bug worth stopping on. Anything else is free,
+ * including newlib's PTHREAD_MUTEX_INITIALIZER, which is not zero. */
+#define LOCKED 0x4C4F434Bu
 int pthread_mutex_init(pthread_mutex_t *m, const pthread_mutexattr_t *a)
 { (void)a; *(volatile int *)m = 0; return 0; }
 int pthread_mutex_destroy(pthread_mutex_t *m) { (void)m; return 0; }
 int pthread_mutex_lock(pthread_mutex_t *m)
-{ volatile int *l = (volatile int *)m; if (*l) abort(); *l = 1; return 0; }
+{ volatile uint32_t *l = (volatile uint32_t *)m; if (*l == LOCKED) abort(); *l = LOCKED; return 0; }
 int pthread_mutex_trylock(pthread_mutex_t *m)
-{ volatile int *l = (volatile int *)m; if (*l) return EBUSY; *l = 1; return 0; }
+{ volatile uint32_t *l = (volatile uint32_t *)m; if (*l == LOCKED) return EBUSY; *l = LOCKED; return 0; }
 int pthread_mutex_unlock(pthread_mutex_t *m) { *(volatile int *)m = 0; return 0; }
 
 int pthread_condattr_init(pthread_condattr_t *a) { (void)a; return 0; }
