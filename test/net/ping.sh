@@ -33,7 +33,7 @@ case $how in
   *) echo "usage: $0 board|sim|native PROG.byte [PING ARGS...]" >&2; exit 2 ;;
 esac
 program=$!
-trap 'kill $program $socat 2>/dev/null; rm -f "$log"' EXIT
+trap 'kill $program $socat 2>/dev/null; wait $program 2>/dev/null; rm -f "$log"' EXIT
 # Wait for the program to say it is listening.
 for _ in $(seq 600); do
   grep -q listening "$log" && break

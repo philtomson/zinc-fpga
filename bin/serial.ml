@@ -27,6 +27,15 @@ let serial_link command =
   in
   Unix.close to_child_r;
   Unix.close from_child_w;
+  (* If we are killed, take the serial command with us: left behind, socat
+     lingers for a moment and steals the next run's first bytes from the
+     port. *)
+  let die signal =
+    (try Unix.kill pid Stdlib.Sys.sigterm with Unix.Unix_error _ -> ());
+    Stdlib.exit (128 + signal)
+  in
+  Stdlib.Sys.set_signal Stdlib.Sys.sigterm (Stdlib.Sys.Signal_handle (fun _ -> die 15));
+  Stdlib.Sys.set_signal Stdlib.Sys.sigint (Stdlib.Sys.Signal_handle (fun _ -> die 2));
   let send s =
     bytes_sent := !bytes_sent + String.length s;
     let b = Bytes.of_string s in

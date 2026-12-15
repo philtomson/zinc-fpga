@@ -18,8 +18,10 @@ open Zinc_host
 
 let with_board = Serial.with_board
 
-(* The first ping can be lost if the board was mid-packet; the board drops
-   partial packets after a pause, so wait and try again. *)
+(* The first ping can be lost if the board was mid-packet (the board drops
+   partial packets after a pause), or answered by what an earlier, killed run
+   left in the pipe: its pending await reply is 54 bytes, so the ping reads
+   the wrong four bytes. Throw away what is in flight, and try again. *)
 let connect link =
   let rec attempt n =
     if Protocol.ping link
@@ -27,10 +29,10 @@ let connect link =
     else if n = 0
     then failwith "board didn't answer ping (is the board bitstream loaded?)"
     else (
-      Unix.sleepf 0.2;
+      link.resync ();
       attempt (n - 1))
   in
-  attempt 3
+  attempt 4
 ;;
 
 (* The host's file system for the program. ZINC_PATH_MAP=FROM=TO rewrites
