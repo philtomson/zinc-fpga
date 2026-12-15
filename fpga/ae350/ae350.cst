@@ -1,0 +1,2 @@
+// The AE350 leaves reset only when its clock comes from the PLL at this site.
+INS_LOC "side/u_cpu_pll" PLL_R[0];

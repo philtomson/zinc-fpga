@@ -4,6 +4,9 @@
 #   fpga/gowin.sh tang_bram            generate, build and program
 #   fpga/gowin.sh tang_bram --no-load  generate and build only
 #
+# tang_ddr_ae350 is tang_ddr with the chip's hard RISC-V beside it (fpga/ae350);
+# it also needs a RISC-V gcc.
+#
 # Constraints come from fpga/tang.cst + fpga/tang.sdc. The Gowin
 # environment (LD_LIBRARY_PATH etc.) is set only for the gw_sh process:
 # exporting it in your shell breaks openFPGALoader.
@@ -29,18 +32,21 @@ out=$here/build-gowin/$design
 
 mkdir -p "$out"
 
+# tang_ddr_ae350 generates the same machine as tang_ddr.
+machine=${design%_ae350}
+
 echo "== Generating Verilog"
 if command -v day10 >/dev/null 2>&1; then
-  (cd "$root" && day10 exec . -- dune exec --no-print-directory -- bin/generate.exe "$design") \
+  (cd "$root" && day10 exec . -- dune exec --no-print-directory -- bin/generate.exe "$machine") \
     > "$out/top.v"
 else
   (cd "$root" && eval "$(opam env --switch 5.5.0)" >/dev/null 2>&1 \
-    && dune exec --no-print-directory -- bin/generate.exe "$design") \
+    && dune exec --no-print-directory -- bin/generate.exe "$machine") \
     > "$out/top.v"
 fi
 
 case "$design" in
-  tang_ddr)
+  tang_ddr|tang_ddr_ae350)
     # Generated vendor IP (not redistributable, so not in this repo).
     : "${TANG_DDR_IP:=$root/../bitnet-kv260/hardware/tang/board/ip}"
     # Winning vendor P&R recipe (the only one of many attempts that
@@ -55,6 +61,18 @@ case "$design" in
     SRCS="$SRCS:$TANG_DDR_IP/ddr3_memory_interface/ddr3_memory_interface.v"
     SRCS="$SRCS:$TANG_DDR_IP/gowin_pll/gowin_pll.v:$TANG_DDR_IP/gowin_pll/gowin_pll_mod.v:$TANG_DDR_IP/gowin_pll/pll_init.v"
     SRCS="$SRCS:$here/tang_ddr.cst"
+    if [ "$design" = tang_ddr_ae350 ]; then
+      ae=$here/ae350
+      "$ae/build_rom.sh" "$out"
+      { echo '`define ZINC_AE350'; cat "$here/tang_ddr_top.v"; } > "$out/wrapper.v"
+      sed "s#\"alive.hex\"#\"$out/alive.hex\"#" "$ae/ae350_side.v" > "$out/ae350_side.v"
+      cat "$here/tang_ddr.sdc" "$ae/ae350.sdc" > "$out/all.sdc"
+      cat "$here/tang_ddr.cst" "$ae/ae350.cst" > "$out/all.cst"
+      SRCS="$out/wrapper.v:$out/ae350_side.v:$ae/ae350_axil.v:$out/all.sdc:$out/top.v"
+      SRCS="$SRCS:$TANG_DDR_IP/ddr3_memory_interface/ddr3_memory_interface.v"
+      SRCS="$SRCS:$TANG_DDR_IP/gowin_pll/gowin_pll.v:$TANG_DDR_IP/gowin_pll/gowin_pll_mod.v:$TANG_DDR_IP/gowin_pll/pll_init.v"
+      SRCS="$SRCS:$out/all.cst"
+    fi
     ;;
   *)
     SRCS="$out/top.v:$here/tang.cst:$here/tang.sdc"

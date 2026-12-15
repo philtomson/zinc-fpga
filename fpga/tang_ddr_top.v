@@ -61,6 +61,7 @@ module top (
     wire urst_n = urst[2];
 
     // ---- ZINC core (Hardcaml) ----
+    wire        zinc_tx;
     wire        led;
     wire [6:0]  seg;
     wire        sel;
@@ -76,7 +77,7 @@ module top (
     zinc_tang_ddr zinc (
         .clk(clk),
         .uart_rx(uart_rx),
-        .uart_tx(uart_tx),
+        .uart_tx(zinc_tx),
         .led(led),
         .pmod_seg(seg),
         .pmod_sel(sel),
@@ -109,6 +110,13 @@ module top (
     assign led_V13 = led;
     assign pmod_seg = seg;
     assign pmod_sel = sel;
+`ifdef ZINC_AE350
+    // The hard RISC-V, which shares the serial pin (fpga/ae350).
+    ae350_side side (.clk(clk), .uart_rx(uart_rx),
+                     .zinc_tx(zinc_tx), .uart_tx(uart_tx));
+`else
+    assign uart_tx = zinc_tx;
+`endif
     wire unused_key = key1_F4;
 
     // ---- DDR3 controller ----

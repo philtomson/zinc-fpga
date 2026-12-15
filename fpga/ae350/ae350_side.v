@@ -1,0 +1,90 @@
+// The GW5AST's hard RISC-V (the AE350) beside the ZINC machine, in the
+// tang_ddr_ae350 design: its PLL, reset, boot ROM and a small slave on its
+// fabric window (a counter at 0xE800_0000, 4 KB of RAM at 0xE800_1000).
+// It doesn't yet reach the DDR3 or the machine. Adapted from the Tang Console
+// demo in c_parser_hotwright (see ae350_axil.v).
+module ae350_side #(
+    parameter ROM = "alive.hex"           // gowin.sh makes this an absolute path
+) (
+    input  wire clk,                      // the board's 50 MHz
+    input  wire uart_rx,
+    input  wire zinc_tx,
+    output wire uart_tx
+);
+    // The CPU's PLL must be at PLL_R[0] (ae350.cst): 800 MHz core, 50 MHz bus.
+    wire ae_core_clk, ae_clk, ae_lock;
+    PLL #(.FCLKIN("50"), .IDIV_SEL(1), .FBDIV_SEL(1), .MDIV_SEL(16),
+          .ODIV1_SEL(1), .ODIV2_SEL(16),
+          .CLKOUT0_EN("FALSE"), .CLKOUT1_EN("TRUE"), .CLKOUT2_EN("TRUE")) u_cpu_pll (
+        .CLKIN(clk), .CLKFB(1'b0), .RESET(1'b0), .PLLPWD(1'b0), .RESET_I(1'b0), .RESET_O(1'b0),
+        .ENCLK0(1'b0), .ENCLK1(1'b1), .ENCLK2(1'b1), .ENCLK3(1'b0), .ENCLK4(1'b0), .ENCLK5(1'b0), .ENCLK6(1'b0),
+        .CLKOUT1(ae_core_clk), .CLKOUT2(ae_clk), .LOCK(ae_lock));
+    reg [24:0] ae_por = 0;
+    always @(posedge ae_clk) if (!ae_lock) ae_por <= 0; else if (!ae_por[24]) ae_por <= ae_por + 1'b1;
+    wire ae_rstn = ae_por[24];
+
+    wire [31:0] awaddr, wdata, araddr; wire [3:0] wstrb;
+    wire awvalid, wvalid, bready, arvalid, rready;
+    reg  awready = 0, wready = 0, bvalid = 0, arready = 0, rvalid = 0;
+    reg  [31:0] rdata = 0, cnt = 0;
+    wire        cpu_txd;
+    ae350_axil #(.INIT_FILE(ROM), .ROM_AW(10)) cpu (
+        .core_clk(ae_core_clk), .m_axi_aclk(ae_clk), .m_axi_aresetn(ae_rstn),
+        .m_axi_awaddr(awaddr), .m_axi_awvalid(awvalid), .m_axi_awready(awready),
+        .m_axi_wdata(wdata), .m_axi_wstrb(wstrb), .m_axi_wvalid(wvalid), .m_axi_wready(wready),
+        .m_axi_bresp(2'b00), .m_axi_bvalid(bvalid), .m_axi_bready(bready),
+        .m_axi_araddr(araddr), .m_axi_arvalid(arvalid), .m_axi_arready(arready),
+        .m_axi_rdata(rdata), .m_axi_rresp(2'b00), .m_axi_rvalid(rvalid), .m_axi_rready(rready),
+        .irq(16'h0), .uart1_txd(cpu_txd), .uart1_rxd(uart_rx), .cpu_wfi());
+
+    reg  [7:0]  ram0 [0:1023], ram1 [0:1023], ram2 [0:1023], ram3 [0:1023];
+    reg  [31:0] ram_q;
+    reg         rd_ram;
+    // the slave: bit 12 of the address picks the RAM (0xE800_1xxx) or the counter.
+    // AW and W are taken together, then B; AR then R.
+    // The RAM is four byte-wide arrays, written and read from separate processes,
+    // so it maps to simple dual-port block RAM (the GW5AST's single-port BSRAM has
+    // no read-before-write mode, which a shared read/write process infers).
+    wire w_ram = awaddr[12], r_ram = araddr[12];
+    wire w_go  = awvalid && wvalid && !awready && !bvalid;
+    wire r_go  = arvalid && !arready && !rvalid;
+    always @(posedge ae_clk) if (w_go && w_ram) begin
+        if (wstrb[0]) ram0[awaddr[11:2]] <= wdata[7:0];
+        if (wstrb[1]) ram1[awaddr[11:2]] <= wdata[15:8];
+        if (wstrb[2]) ram2[awaddr[11:2]] <= wdata[23:16];
+        if (wstrb[3]) ram3[awaddr[11:2]] <= wdata[31:24];
+    end
+    always @(posedge ae_clk) if (r_go)
+        ram_q <= {ram3[araddr[11:2]], ram2[araddr[11:2]], ram1[araddr[11:2]], ram0[araddr[11:2]]};
+    // RVALID a clock after the RAM read: AR taken, then R with the RAM's output
+    reg r_wait = 0;
+    always @(posedge ae_clk) begin
+        awready <= 0; wready <= 0; arready <= 0;
+        if (w_go) begin
+            awready <= 1; wready <= 1;
+            if (!w_ram) begin
+                if (wstrb[0]) cnt[7:0]   <= wdata[7:0];   if (wstrb[1]) cnt[15:8]  <= wdata[15:8];
+                if (wstrb[2]) cnt[23:16] <= wdata[23:16]; if (wstrb[3]) cnt[31:24] <= wdata[31:24];
+            end
+            bvalid <= 1;
+        end else if (bvalid && bready) bvalid <= 0;
+        if (r_go && !r_wait) begin arready <= 1; rd_ram <= r_ram; r_wait <= 1; end
+        else if (r_wait) begin rdata <= rd_ram ? ram_q : cnt; rvalid <= 1; r_wait <= 0; end
+        else if (rvalid && rready) rvalid <= 0;
+    end
+
+    // The serial pin: both transmitters idle high, so the pin is their AND and
+    // whichever sends pulls it low. The AE350 sends only when asked (alive.c), so
+    // it never interrupts the machine's exchange with the computer. Its line is
+    // ignored until it has been seen high for a while, in case the core drives it
+    // low before its UART is set up.
+    reg [2:0]  tx_s = 3'b111;
+    reg [15:0] tx_high = 0;
+    reg        armed = 1'b0;
+    always @(posedge clk) begin
+        tx_s <= {tx_s[1:0], cpu_txd};
+        tx_high <= tx_s[2] ? (&tx_high ? tx_high : tx_high + 1'b1) : 16'd0;
+        if (&tx_high) armed <= 1'b1;
+    end
+    assign uart_tx = zinc_tx & (cpu_txd | ~armed);
+endmodule

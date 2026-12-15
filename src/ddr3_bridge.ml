@@ -177,28 +177,53 @@ let create (i : _ I.t) : _ O.t =
   let writing = Variable.reg dspec ~width:1 in
   let reading = Variable.reg dspec ~width:1 in
   let wr_go = writing.value &: i.cmd_ready &: i.wr_data_rdy in
+  (* The same for the states that load the wide registers: with their
+     enables decoded from the state, or from the 23-bit end-of-wait
+     compare, the paths to those 500 flip-flops were the slowest in the
+     DRAM domain. *)
+  let ready = Variable.reg dspec ~width:1 in
+  let priming = Variable.reg dspec ~width:1 in (* Post_wait *)
+  let primer_reading = Variable.reg dspec ~width:1 in (* Primer_rd_wait *)
+  let read_waiting = Variable.reg dspec ~width:1 in (* Read_wait *)
+  let wait_done = Variable.reg dspec ~width:1 in
   let go (state : Dram_state.t) =
     let flag b = if b then vdd else gnd in
     proc
       [ dsm.set_next state
       ; writing <-- flag (match state with Write | Primer_wr -> true | _ -> false)
       ; reading <-- flag (match state with Read_cmd | Primer_rd | Verify_cmd -> true | _ -> false)
+      ; ready <-- flag (match state with Ready -> true | _ -> false)
+      ; priming <-- flag (match state with Post_wait -> true | _ -> false)
+      ; primer_reading <-- flag (match state with Primer_rd_wait -> true | _ -> false)
+      ; read_waiting <-- flag (match state with Read_wait -> true | _ -> false)
       ]
   in
   (* Read-data pipeline: register the IP outputs, then per-word
      equality against the expected line (primer pattern in
      Primer_rd_wait, the write being verified otherwise). *)
-  compile
+  Flat_always.compile
     ([ when_ i.rd_data_valid [ rd_data_r <-- i.rd_data ]
      ; rd_valid_r <-- i.rd_data_valid
      ; rd_valid2_r <-- rd_valid_r.value
+     ; wait_done <-- (wait_cnt.value ==:. post_wait_cycles - 1)
+       (* The transfer registers follow the request while the bridge is
+          [Ready]; they are only used after it leaves, by when [req_synced]
+          has shown that the core's side is stable. *)
+     ; when_
+         ready.value
+         [ xfer_we <-- we.value
+         ; xfer_addr <-- line_addr addr.value
+         ; xfer_wdata <-- wdata.value
+         ]
+     ; when_ priming.value [ xfer_wdata <-- primer_pattern ]
+     ; when_ (read_waiting.value &: rd_valid2_r.value) [ answer <-- rd_data_r.value ]
      ]
-     @ (let target = mux2 (dsm.is Primer_rd_wait) primer_pattern xfer_wdata.value in
+     @ (let target = mux2 primer_reading.value primer_pattern xfer_wdata.value in
         Array.to_list
           (Array.mapi eq_r ~f:(fun k r ->
                r <-- (rd_data_r.value.:[ (32 * k) + 31, 32 * k ]
                       ==: target.:[ (32 * k) + 31, 32 * k ])))));
-  compile
+  Flat_always.compile
     [ csm.switch
         [ ( Idle
           , [ when_
@@ -227,12 +252,7 @@ let create (i : _ I.t) : _ O.t =
           )
         ; ( Post_wait
           , [ wait_cnt <-- wait_cnt.value +:. 1
-            ; when_
-                (wait_cnt.value ==:. post_wait_cycles - 1)
-                [ xfer_addr <--. 0
-                ; xfer_wdata <-- primer_pattern
-                ; go Primer_wr
-                ]
+            ; when_ wait_done.value [ go Primer_wr ]
             ] )
         ; ( Primer_wr
           , [ when_
@@ -278,9 +298,6 @@ let create (i : _ I.t) : _ O.t =
           , [ when_
                 (req_synced <>: req_seen.value)
                 [ req_seen <-- req_synced
-                ; xfer_we <-- we.value
-                ; xfer_addr <-- line_addr addr.value
-                ; xfer_wdata <-- wdata.value
                 ; timed_out <--. 0
                 ; reissued <--. 0
                 ; if_
@@ -342,8 +359,7 @@ let create (i : _ I.t) : _ O.t =
         ; ( Read_wait
           , [ if_
                 rd_valid2_r.value
-                [ answer <-- rd_data_r.value
-                ; ack <-- ~:(ack.value)
+                [ ack <-- ~:(ack.value)
                 ; rd_timeout <--. 0
                 ; timed_out <--. 0
                 ; reissued <--. 0
