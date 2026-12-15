@@ -44,8 +44,12 @@ let () =
     (* Instantiated by fpga/tang_ddr_top.v next to the Gowin DDR3 IP. *)
     let module Top = Circuit.With_interface (Board_tang_ddr.I) (Board_tang_ddr.O) in
     Rtl.print Verilog (Top.create_exn ~name:"zinc_tang_ddr" Board_tang_ddr.create)
+  | [| _; "ddr3_bridge" |] ->
+    (* The DDR3 bridge alone, for the arbiter's simulation (fpga/ae350/sim). *)
+    let module Top = Circuit.With_interface (Ddr3_bridge.I) (Ddr3_bridge.O) in
+    Rtl.print Verilog (Top.create_exn ~name:"ddr3_bridge" Ddr3_bridge.create)
   | _ ->
     prerr_endline
-      "usage: generate.exe [--chain-muxes] (blinky|board|ddr_test|zinc_ddr|tang_bram|tang_ddr)";
+      "usage: generate.exe [--chain-muxes] (blinky|board|ddr_test|zinc_ddr|tang_bram|tang_ddr|ddr3_bridge)";
     exit 2
 ;;
