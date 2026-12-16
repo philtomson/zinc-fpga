@@ -17,8 +17,13 @@ let packet_buf = Bytes.create 9
 
 (* Writes are queued and sent as bulk runs (below) before anything else goes out, so the
    board sees everything in order. *)
-let pending : (int * int32) list ref = ref []
-let pending_count = ref 0
+(* Writes queued for the board: addresses in an int array and the words in raw bytes, so a
+   poke allocates nothing (a list of boxed words was promoted out of the 16 KB minor heap by
+   every collection, which was half of the host's time). *)
+let pend_max = 512
+let pend_addr = Array.make pend_max 0
+let pend_data = Bytes.create (4 * pend_max)
+let pend_n = ref 0
 
 let packets = ref 0
 let raw_packet cmd address data =
@@ -29,27 +34,30 @@ let raw_packet cmd address data =
   send_buf packet_buf 9
 
 let flush () =
-  if !pending <> [] then begin
-    let sorted = List.stable_sort (fun (a, _) (b, _) -> compare a b) (List.rev !pending) in
-    pending := []; pending_count := 0;
-    (* Later writes to a word win: keep the last of each address. *)
-    let rec runs = function
-      | [] -> ()
-      | (a, w) :: rest ->
-        let rec take next acc n = function
-          | (a2, w2) :: more when a2 = next && n < 65535 -> take (next + 1) (w2 :: acc) (n + 1) more
-          | (a2, w2) :: more when a2 = next - 1 -> take next (w2 :: List.tl acc) n more
-          | rest -> List.rev acc, rest
-        in
-        let words, rest = take (a + 1) [ w ] 1 rest in
-        let n = List.length words in
-        raw_packet 'Z' a (Int32.of_int n);
-        let b = Bytes.create (4 * n) in
-        List.iteri (fun k w -> Bytes.set_int32_be b (4 * k) w) words;
-        send_buf b (4 * n);
-        runs rest
-    in
-    runs sorted
+  let n = !pend_n in
+  if n > 0 then begin
+    pend_n := 0;
+    (* By address; equal addresses stay in write order, so the last write wins below. *)
+    let idx = Array.init n (fun i -> i) in
+    Array.stable_sort (fun i j -> compare (pend_addr.(i) : int) pend_addr.(j)) idx;
+    let k = ref 0 in
+    while !k < n do
+      let first = pend_addr.(idx.(!k)) in
+      let j = ref (!k + 1) and last = ref first in
+      while !j < n && !j - !k < 65535
+            && (pend_addr.(idx.(!j)) = !last || pend_addr.(idx.(!j)) = !last + 1) do
+        last := pend_addr.(idx.(!j)); incr j
+      done;
+      let words = !last - first + 1 in
+      let b = Bytes.create (4 * words) in
+      for t = !k to !j - 1 do
+        let i = idx.(t) in
+        Bytes.blit pend_data (4 * i) b (4 * (pend_addr.(i) - first)) 4
+      done;
+      raw_packet 'Z' first (Int32.of_int words);
+      send_buf b (4 * words);
+      k := !j
+    done
   end
 
 let packet cmd address data = flush (); raw_packet cmd address data
@@ -134,9 +142,10 @@ let poke address w =
       if bases.(i) >= 0 && address >= bases.(i) && address < bases.(i) + lens.(i) then
         Bytes.set_int32_be data.(i) (4 * (address - bases.(i))) w
     done;
-  pending := (address, w) :: !pending;
-  incr pending_count;
-  if !pending_count >= 512 then flush ()
+  pend_addr.(!pend_n) <- address;
+  Bytes.set_int32_be pend_data (4 * !pend_n) w;
+  incr pend_n;
+  if !pend_n >= pend_max then flush ()
 
 (* Bulk-write code words (the core's code memory) at a word address. *)
 let bulk_code base (words : int32 array) =

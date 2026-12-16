@@ -42,4 +42,4 @@ cp "$here/link_io.ml" "$here/link.ml" "$here/calls.ml" "$here/prim_ids.ml" "$her
 export PATH="$XPACK/bin:$OUT:$PATH"
 riscv32-unknown-elf-gcc -Os -I"$SRC/runtime" -c "$here/../rt/ae350_stubs.c" -o "$work/ae350_stubs.o"
 riscv32-unknown-elf-gcc -c "$work/blob.s" -o "$work/blob.o"
-EXTRA_OBJS="$work/ae350_stubs.o $work/blob.o" "$here/../rt/build-image.sh" "$work/zinc32.byte" "$out"
+EXTRA_OBJS="$work/ae350_stubs.o $work/blob.o ${PROF_OBJ:-}" "$here/../rt/build-image.sh" "$work/zinc32.byte" "$out"
