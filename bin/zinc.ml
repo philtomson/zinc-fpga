@@ -373,6 +373,21 @@ let image byte out =
   Protocol.load link image;
   link.send Protocol.go;
   Stdio.Out_channel.write_all out ~data:(Buffer.contents buffer);
+  (* Each C call site: its pc, number of arguments and primitive's name, for
+     a program that answers the host calls itself. *)
+  let nargs pc =
+    match Opcode.of_int image.code.(pc) with
+    | Some C_CALL1 -> 1
+    | Some C_CALL2 -> 2
+    | Some C_CALL3 -> 3
+    | Some C_CALL4 -> 4
+    | Some C_CALL5 -> 5
+    | Some C_CALLN -> image.code.(pc + 1)
+    | _ -> failwith "not a C_CALL"
+  in
+  Stdio.Out_channel.write_lines
+    (out ^ ".prims")
+    (List.map image.primitive_at ~f:(fun (pc, name) -> Printf.sprintf "%d %d %s" pc (nargs pc) name));
   Stdio.printf "%d bytes: %d code words, %d data words\n"
     (Buffer.length buffer) (Array.length image.code) (List.length image.data)
 ;;
