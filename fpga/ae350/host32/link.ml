@@ -87,7 +87,8 @@ let lens = Array.make slots 0
 let data = Array.init slots (fun _ -> Bytes.create (4 * large))
 let next_slot = ref 0
 let last_end = ref (-1)
-let forget () = Array.fill bases 0 slots (-1); last_end := -1
+let cache_lo = ref max_int and cache_hi = ref 0   (* the words any slot has held *)
+let forget () = Array.fill bases 0 slots (-1); last_end := -1; cache_lo := max_int; cache_hi := 0
 
 let find address =
   let rec go i =
@@ -115,6 +116,8 @@ let slot_for address =
     go 3;
     bases.(i) <- base;
     lens.(i) <- len;
+    if base < !cache_lo then cache_lo := base;
+    if base + len > !cache_hi then cache_hi := base + len;
     last_end := base + len;
     i
   end
@@ -124,10 +127,11 @@ let peek address =
   Bytes.get_int32_be data.(i) (4 * (address - bases.(i)))
 
 let poke address w =
-  for i = 0 to slots - 1 do
-    if bases.(i) >= 0 && address >= bases.(i) && address < bases.(i) + lens.(i) then
-      Bytes.set_int32_be data.(i) (4 * (address - bases.(i))) w
-  done;
+  if address >= !cache_lo && address < !cache_hi then
+    for i = 0 to slots - 1 do
+      if bases.(i) >= 0 && address >= bases.(i) && address < bases.(i) + lens.(i) then
+        Bytes.set_int32_be data.(i) (4 * (address - bases.(i))) w
+    done;
   pending := (address, w) :: !pending;
   incr pending_count;
   if !pending_count >= 512 then flush ()

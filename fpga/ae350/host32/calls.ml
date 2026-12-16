@@ -32,6 +32,14 @@ let alloc c ~tag fields =
   c.heap <- block + 1 + size;
   pointer ~word:(block + 1)
 
+(* A block of [size] fields whose contents the caller writes before the core runs again. *)
+let alloc_block c ~tag ~size =
+  if c.heap + 1 + size > c.limit then raise (Need (c.heap + 1 + size - c.start));
+  let block = c.heap in
+  poke block (header ~size ~tag);
+  c.heap <- block + 1 + size;
+  pointer ~word:(block + 1)
+
 let field v n = peek (word_of v + n)
 
 (* A string's bytes: its words, little-endian, the last byte counting the padding. *)
@@ -49,11 +57,13 @@ let string_tag = 252
 let string c s =
   let len = String.length s in
   let wosize = (len + 4) / 4 in
-  let byte n = if n < len then Char.code s.[n] else if n = (wosize * 4) - 1 then (wosize * 4) - 1 - len else 0 in
-  let word k =
-    let b j = Int32.of_int (byte ((4 * k) + j)) in
-    Int32.(logor (b 0) (logor (shift_left (b 1) 8) (logor (shift_left (b 2) 16) (shift_left (b 3) 24)))) in
-  alloc c ~tag:string_tag (List.init wosize word)
+  let b = Bytes.make (4 * wosize) '\000' in
+  Bytes.blit_string s 0 b 0 len;
+  Bytes.set b ((4 * wosize) - 1) (Char.chr ((wosize * 4) - 1 - len));
+  let v = alloc_block c ~tag:string_tag ~size:wosize in
+  let w = word_of v in
+  for k = 0 to wosize - 1 do poke (w + k) (Bytes.get_int32_le b (4 * k)) done;
+  v
 
 (* Overwrite a string block's body in place with [s]'s (same length). *)
 let write_string v s =
@@ -1021,7 +1031,7 @@ let intern_value c s ~pos ~num_objects =
   and block tag size =
     if size = 0 then atom tag
     else begin
-      let v = remember (alloc c ~tag (List.init size (fun _ -> unit))) in
+      let v = remember (alloc_block c ~tag ~size) in
       for n = 0 to size - 1 do set_field v n (read ()) done;
       (* Objects get fresh ids in the reading runtime. *)
       if tag = 248 && size >= 2 then (set_field v 1 (val_int !next_oid); incr next_oid);
