@@ -79,6 +79,58 @@ let set_byte v i b =
   let w = peek a in
   poke a (Int32.logor (Int32.logand w (Int32.lognot (Int32.shift_left 0xFFl sh))) (Int32.shift_left (Int32.of_int b) sh))
 
+(* Words of constant blocks (the parser's and lexer's tables), kept from one host call to the
+   next: a lexer is called once a token and reads the same entries again and again, and each
+   read that misses is a round trip to the board. The tables never change, but a collection
+   moves blocks and reuses their addresses, so [sync] empties the cache when the core's
+   collection count changes. A block is kept in lines of 64 words, each filled from that block
+   alone, as the words around a table may change. *)
+module Const = struct
+  type block = { size : int; lines : int32 array array }
+  let line_words = 64
+  let blocks : (int, block) Hashtbl.t = Hashtbl.create 64
+  let collections = ref (-1)
+  let last_first = ref (-1)
+  let last_block = ref { size = 0; lines = [||] }
+  let reset () = Hashtbl.reset blocks; collections := -1; last_first := -1
+  let sync n = if n <> !collections then begin Hashtbl.reset blocks; collections := n; last_first := -1 end
+  let block first =
+    if first = !last_first then !last_block
+    else begin
+      let b =
+        match Hashtbl.find_opt blocks first with
+        | Some b -> b
+        | None ->
+          let size = Int32.to_int (Int32.shift_right_logical (peek (first - 1)) 10) in
+          let b = { size; lines = Array.make ((size + line_words - 1) / line_words) [||] } in
+          Hashtbl.add blocks first b; b
+      in
+      last_first := first; last_block := b; b
+    end
+  (* Word [i] of the block [v]. *)
+  let word v i =
+    let first = word_of v in
+    let b = block first in
+    if i < 0 || i >= b.size then peek (first + i)
+    else begin
+      let l = i / line_words in
+      let line =
+        if Array.length b.lines.(l) > 0 then b.lines.(l)
+        else begin
+          let lo = l * line_words in
+          let hi = min b.size (lo + line_words) in
+          let a = Array.make (hi - lo) 0l in
+          for k = lo to hi - 1 do a.(k - lo) <- peek (first + k) done;
+          b.lines.(l) <- a; a
+        end
+      in
+      line.(i - (l * line_words))
+    end
+  let field = word
+  let byte v i =
+    Int32.to_int (Int32.logand (Int32.shift_right_logical (word v (i / 4)) (8 * (i mod 4))) 0xFFl)
+end
+
 (* A predefined exception, from its global slot (ocamlc's predef numbering:
    1 Sys_error, 2 Failure, 3 Invalid_argument, 4 End_of_file, 5 Division_by_zero, 6 Not_found). *)
 let predefined c slot = peek (word_of c.globals + slot)
@@ -337,13 +389,13 @@ module Engines = struct
   exception Failure_lexing_empty_token
 
   (* Byte [i] of a string block, and 16-bit table entries (little-endian). *)
-  let ushort s i = byte_at s (2 * i) lor (byte_at s ((2 * i) + 1) lsl 8)
+  let ushort s i = Const.byte s (2 * i) lor (Const.byte s ((2 * i) + 1) lsl 8)
   let short s i = let v = ushort s i in if v >= 0x8000 then v - 0x10000 else v
 
   let errcode = 256
 
   let parse_engine ~tables ~env ~cmd ~arg =
-    let t n = field tables n in
+    let t n = Const.field tables n in
     let short_t n i = short (t n) i in
     let e n = field env n in
     let set_e n x = set_field env n x in
@@ -446,7 +498,7 @@ module Engines = struct
 
   (* The lexer, with ([new_]) or without memory of positions. *)
   let lex_engine ~new_ ~tbl ~start_state ~lexbuf =
-    let t n = field tbl n in
+    let t n = Const.field tbl n in
     let l n = int_of (field lexbuf n) in
     let set_l n x = set_field lexbuf n (val_int x) in
     let mem () = field lexbuf 9 in
@@ -457,9 +509,9 @@ module Engines = struct
     let run ~curr_pos pc =
       let code = t 10 in
       let rec go pc =
-        let dst = byte_at code pc in
+        let dst = Const.byte code pc in
         if dst <> 0xff then begin
-          let src = byte_at code (pc + 1) in
+          let src = Const.byte code (pc + 1) in
           let v =
             if src = 0xff then (match curr_pos with Some p -> val_int p | None -> val_int (-1))
             else field (mem ()) src
@@ -861,7 +913,8 @@ let reset () =
   code_top := -1;
   new_sites := [];
   pending_code := [];
-  Hashtbl.reset inputs
+  Hashtbl.reset inputs;
+  Const.reset ()
 
 exception Intern_error of string
 
@@ -1187,7 +1240,10 @@ let run c name (args : int32 array) =
     let ofs = iarg 1 and len = iarg 2 in
     if ofs < 0 || len < 0 || ofs + len > str_length (arg 0) then Raise (invalid_argument c "Bytes.fill")
     else (for k = ofs to ofs + len - 1 do set_byte (arg 0) k (iarg 3 land 0xFF) done; Return unit)
-  | "caml_format_int" -> Return (string c (format_word (string_value (arg 0)) (Int32.of_int (iarg 1))))
+  | "caml_format_int" ->
+    let fmt = string_value (arg 0) in
+    if fmt = "%d" then Return (string c (string_of_int (iarg 1)))
+    else Return (string c (format_word fmt (Int32.of_int (iarg 1))))
   | "caml_format_float" -> Return (string c (format_float (string_value (arg 0)) (float_value (arg 1))))
   | "caml_float_of_string" ->
     (match float_of_string_opt (string_value (arg 0)) with

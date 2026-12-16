@@ -45,6 +45,7 @@ let serve ~prims () =
     let flags = u8 s 0 in
     if flags land 0x20 <> 0 then begin
       forget ();
+      Calls.Const.sync (Int32.to_int (be32 s 18));
       let pc = Int32.to_int (be32 s 2) and accu = be32 s 6 in
       let sp = Int32.to_int (be32 s 26) and heap = Int32.to_int (be32 s 30) in
       let reserved = Int32.to_int (be32 s 34) in
