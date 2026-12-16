@@ -2,7 +2,13 @@
 """load.py IMAGE.bin [PORT]: send a program to the AE350's boot ROM ("LOAD!", its
 length, the bytes), which puts it in the DDR3 at address 0 and runs it, then
 show what the program prints on the serial port (115200 8N1) until it has been
-quiet for QUIET seconds (default 3), or the program exits."""
+quiet for QUIET seconds (default 3), or the program exits.
+
+INTERACTIVE=1: after the load, type at the program from this terminal instead: each line
+you enter goes to the board when its prompt ("zinc> " or "# ", or SEND_AFTER) has appeared,
+so typing ahead is safe, and the session runs until the program exits ("[exit NN]"), you
+type ^D alone on a line (sent to the program as end-of-file, which leaves the toplevel),
+or stdin ends. The board's echo of a line is hidden, as your terminal already shows it."""
 import os, re, select, struct, sys, termios, time
 
 image = open(sys.argv[1], "rb").read()
@@ -40,10 +46,11 @@ print("\nsent %d bytes in %.1f s" % (len(msg), time.time() - t0), file=sys.stder
 # console's receive FIFO is 16 bytes, so a busy program loses what is typed ahead).
 send = os.environ.get("SEND", "").encode().decode("unicode_escape").encode("latin-1")
 lines = send.splitlines(keepends=True) if send else []
-send_after = os.environ.get("SEND_AFTER", "").encode()   # a regular expression, matched at the end of the output
+interactive = os.environ.get("INTERACTIVE", "") not in ("", "0")
+send_after = os.environ.get("SEND_AFTER", "(zinc> |# )" if interactive else "").encode()   # a regular expression, matched at the end of the output
 buf = b""
 last = time.time()
-while time.time() - last < quiet:
+while not interactive and time.time() - last < quiet:
     if select.select([fd], [], [], 0.1)[0]:
         d = os.read(fd, 4096)
         buf += d
@@ -57,3 +64,37 @@ while time.time() - last < quiet:
         # The program is done when "[exit NN]" ends the output, and nothing is left to type.
         if not lines and re.search(rb"\[exit [0-9a-fx-]+\]\s*$", buf):
             break
+
+if interactive:
+    # Lines typed here are queued and sent one per prompt, with the board's echo of each dropped.
+    # (Ctrl-C leaves; so does the program's [exit NN].)
+    queue, eof, instr, echo = [], False, b"", b""
+    while True:
+        r = select.select([fd] if eof else [fd, sys.stdin], [], [], 0.1)[0]
+        if sys.stdin in r:
+            d = os.read(sys.stdin.fileno(), 4096)
+            if not d: eof = True
+            instr += d
+            while b"\n" in instr:
+                line, instr = instr.split(b"\n", 1)
+                queue.append(b"\x04\n" if line.strip() == b"^D" else line + b"\n")
+            if eof and instr: queue.append(instr + b"\n"); instr = b""
+        if fd in r:
+            d = os.read(fd, 4096)
+            buf += d
+            shown = b""
+            for c in d:
+                if echo and c == echo[0]: echo = echo[1:]; continue
+                if echo and c in (10, 13) and echo[:1] in (b"\n", b"\r"): echo = echo[1:]; continue
+                echo = b""; shown += bytes([c])
+            sys.stdout.write(shown.decode("latin-1")); sys.stdout.flush()
+            if re.search(rb"\[exit [0-9a-fx-]+\]\s*$", buf): break
+            if queue and re.search(send_after + rb"$", buf[-200:]):
+                line = queue.pop(0); buf = b""
+                echo = line.rstrip(b"\n\x04") + (b"\n" if line.endswith(b"\n") else b"")
+                time.sleep(0.3)
+                for i in range(0, len(line), 4):
+                    os.write(fd, line[i:i + 4]); time.sleep(0.02)
+        elif eof and not queue and re.search(send_after + rb"$", buf[-200:]):
+            break
+    sys.exit(0)

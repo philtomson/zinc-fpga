@@ -29,19 +29,38 @@ rm -f "$OUT/lib/libatomic.a" "$OUT/lib/libpthread.a"
 riscv-none-elf-ar rcs "$OUT/lib/libatomic.a" "$OUT/atomic_shim.o"
 riscv-none-elf-ar rcs "$OUT/lib/libpthread.a" "$OUT/pthread_shim.o"
 # autoconf's pthread probes pass -pthread and friends, which this GCC lacks.
+# C files are compiled through assembly with the fence instructions deleted: the
+# runtime's atomics (seq_cst loads and stores) become a fence each, and a fence
+# after a dirty cache line costs about 1000 cycles on this core, which made
+# allocation and every minor collection several times slower. One core, no
+# interrupt handler touching shared data: the fences order nothing.
 cat > "$OUT/riscv32-unknown-elf-gcc" <<W
 #!/bin/sh
-link=1; args=
+link=1; conly=0; cfile=0; skip=0; out=; args=
 for a in "\$@"; do
+  if [ \$skip = 1 ]; then out=\$a; skip=0; continue; fi
   case "\$a" in
     -pthread|-pthreads|-mthreads|-mt|--thread-safe) ;;
-    -c|-S|-E) link=0; args="\$args \$a" ;;
+    -o) skip=1 ;;
+    -c) link=0; conly=1 ;;
+    -S|-E) link=0; args="\$args \$a"; cfile=-1 ;;
+    *.c) [ \$cfile = 0 ] && cfile=1; args="\$args \$a" ;;
     *) args="\$args \$a" ;;
   esac
 done
 extra=
 [ \$link = 1 ] && extra="-lpthread -latomic"
-eval exec riscv-none-elf-gcc -march=rv32imc_zicsr -mabi=ilp32 --specs=nosys.specs -D_REENTRANT -D_POSIX_THREADS=200809L -D_POSIX_TIMEOUTS=200809L -D_UNIX98_THREAD_MUTEX_ATTRIBUTES=1 -I$OUT/include -L$OUT/lib \$args \$extra
+opts="-march=rv32imc_zicsr -mabi=ilp32 --specs=nosys.specs -D_REENTRANT -D_POSIX_THREADS=200809L -D_POSIX_TIMEOUTS=200809L -D_UNIX98_THREAD_MUTEX_ATTRIBUTES=1 -I$OUT/include -L$OUT/lib"
+if [ \$conly = 1 ] && [ \$cfile = 1 ] && [ -n "\$out" ]; then
+  t=\$(mktemp "\${TMPDIR:-/tmp}/cc.XXXXXX.s") || exit 1
+  eval riscv-none-elf-gcc \$opts \$args -S -o \$t || { rm -f \$t; exit 1; }
+  sed -i '/^[[:space:]]*fence/d' \$t
+  riscv-none-elf-gcc -march=rv32imc_zicsr -mabi=ilp32 -c \$t -o \$out; r=\$?
+  rm -f \$t; exit \$r
+fi
+[ \$conly = 1 ] && args="\$args -c"
+[ -n "\$out" ] && args="\$args -o \$out"
+eval exec riscv-none-elf-gcc \$opts \$args \$extra
 W
 for t in ar ranlib ld as nm objcopy strip size; do
   printf '#!/bin/sh\nexec riscv-none-elf-%s "$@"\n' $t > "$OUT/riscv32-unknown-elf-$t"

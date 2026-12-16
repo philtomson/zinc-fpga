@@ -171,9 +171,10 @@ long sysconf(int name)
     }
 }
 
-/* OCaml's runtime reads these. RUNPARAM: one domain, and -DRUNPARAM=... to tune. */
+/* OCaml's runtime reads these. RUNPARAM: one domain and a 2k-word (16 KB) minor heap, which stays in the data cache
+ * (a 1 MB one costs a DDR3 line fill, ~1100 cycles, per 32 bytes allocated); and -DRUNPARAM=... to tune. */
 #ifndef RUNPARAM
-#define RUNPARAM "d=1"
+#define RUNPARAM "d=1,s=2k"
 #endif
 char *getenv(const char *name)
 {
