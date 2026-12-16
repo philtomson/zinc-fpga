@@ -71,4 +71,12 @@ value ae350_uart_put(value c)
     return Val_unit;
 }
 
+/* The console's next received byte, waiting for it. */
+value ae350_uart_get(value unit)
+{
+    (void)unit;
+    while (!(UREG(0x34) & 0x01)) ;
+    return Val_long(UREG(0x20) & 0xFF);
+}
+
 value ae350_mcycle(value unit) { (void)unit; return Val_long(mcycle() >> 1); }

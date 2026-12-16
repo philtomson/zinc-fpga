@@ -707,10 +707,71 @@ let alloc_stack c (arg : int -> int32) =
     poke (r + record_live) 1l;
     Return (Int32.add (pointer ~word:r) 1l)
 
+(* Standard input, from the console: read a line at a time (echoed, with backspace),
+   Ctrl-D ends the input. There is no file system, so no other input channel. *)
+let stdin_buf = ref "" and stdin_pos = ref 0 and stdin_eof = ref false
+let stdin_available () = String.length !stdin_buf - !stdin_pos
+
+let fill_line () =
+  if not !stdin_eof then begin
+    let line = Buffer.create 80 in
+    let rec go () =
+      match uart_get () with
+      | 4 -> stdin_eof := true
+      | 13 | 10 -> uart_put 13; uart_put 10; Buffer.add_char line '\n'
+      | 8 | 127 ->
+        if Buffer.length line > 0 then begin
+          Buffer.truncate line (Buffer.length line - 1);
+          uart_put 8; uart_put 32; uart_put 8
+        end;
+        go ()
+      | b -> uart_put b; Buffer.add_char line (Char.chr b); go ()
+    in
+    go ();
+    let rest = String.sub !stdin_buf !stdin_pos (stdin_available ()) in
+    stdin_buf := rest ^ Buffer.contents line;
+    stdin_pos := 0
+  end
+
+let chan_fd v = int_of (field v 1)
+let bad_descriptor c = Raise (sys_error c "Bad file descriptor")
+
 let run c name (args : int32 array) =
   let arg n = args.(n) in
   let iarg n = int_of (arg n) in
   match name with
+  | "caml_sys_open" -> Raise (sys_error c (string_value (arg 0) ^ ": No such file or directory"))
+  | "caml_sys_file_exists" | "caml_sys_is_directory" | "caml_sys_is_regular_file" -> Return (bool false)
+  | "caml_sys_close" | "caml_ml_close_channel" -> Return unit
+  | "caml_sys_isatty" -> Return (bool (iarg 0 <= 2))
+  | "caml_channel_descriptor" -> Return (val_int (chan_fd (arg 0)))
+  | ("caml_ml_input" | "caml_ml_input_char" | "caml_ml_input_scan_line") when chan_fd (arg 0) <> 0 ->
+    bad_descriptor c
+  | "caml_ml_input" ->
+    if stdin_available () = 0 then fill_line ();
+    let n = min (iarg 3) (stdin_available ()) in
+    for k = 0 to n - 1 do
+      set_byte (arg 1) (iarg 2 + k) (Char.code !stdin_buf.[!stdin_pos + k])
+    done;
+    stdin_pos := !stdin_pos + n;
+    Return (val_int n)
+  | "caml_ml_input_char" ->
+    if stdin_available () = 0 then fill_line ();
+    if stdin_available () = 0 then Raise (end_of_file c)
+    else begin
+      let ch = !stdin_buf.[!stdin_pos] in
+      incr stdin_pos;
+      Return (val_int (Char.code ch))
+    end
+  | "caml_ml_input_scan_line" ->
+    (* The length of the line including its newline, or minus what is buffered if none. *)
+    let rec scan () =
+      match String.index_from_opt !stdin_buf !stdin_pos '\n' with
+      | Some i -> i - !stdin_pos + 1
+      | None ->
+        if !stdin_eof then - (stdin_available ()) else (fill_line (); scan ())
+    in
+    Return (val_int (scan ()))
   | "caml_alloc_stack" -> alloc_stack c arg
   | "caml_continuation_use_noexc" -> Return (continuation_use (arg 0))
   | "caml_continuation_use_and_update_handler_noexc" ->

@@ -75,45 +75,59 @@ let query cmd address data =
   in
   go 3
 
-(* The words a host call has read or written, valid while the core is stopped: reads fetch a
-   chunk at a time (kept as the raw bytes), and writes update the chunk and are queued for the
+(* The words a host call has read or written, valid while the core is stopped: a miss fetches
+   a few words (kept as the raw bytes), or many when it continues the previous fetch, as a
+   program scanning a string or an array does; writes update the chunks and are queued for the
    board. Forget it before the core runs again. *)
-let chunk = 64
+let small = 8
+let large = 64
 let slots = 16
 let bases = Array.make slots (-1)
-let data = Array.init slots (fun _ -> Bytes.create (4 * chunk))
+let lens = Array.make slots 0
+let data = Array.init slots (fun _ -> Bytes.create (4 * large))
 let next_slot = ref 0
-let forget () = Array.fill bases 0 slots (-1)
+let last_end = ref (-1)
+let forget () = Array.fill bases 0 slots (-1); last_end := -1
 
-let find base =
-  let rec go i = if i = slots then -1 else if bases.(i) = base then i else go (i + 1) in
+let find address =
+  let rec go i =
+    if i = slots then -1
+    else if bases.(i) >= 0 && address >= bases.(i) && address < bases.(i) + lens.(i) then i
+    else go (i + 1) in
   go 0
 
 let slot_for address =
-  let base = address - (address mod chunk) in
-  let i = find base in
+  let i = find address in
   if i >= 0 then i
   else begin
     flush ();
+    let base = address - (address mod small) in
+    let len = if base = !last_end then large else small in
     let i = !next_slot in
     next_slot := (i + 1) mod slots;
     let rec go n =
       drain ();
-      raw_packet 'B' base (Int32.of_int chunk);
-      match read_bytes_into data.(i) (4 * chunk) 300 with
+      raw_packet 'B' base (Int32.of_int len);
+      match read_bytes_into data.(i) (4 * len) 300 with
       | () -> ()
       | exception Timeout when n > 1 -> resync (); go (n - 1)
     in
     go 3;
     bases.(i) <- base;
+    lens.(i) <- len;
+    last_end := base + len;
     i
   end
 
-let peek address = Bytes.get_int32_be data.(slot_for address) (4 * (address mod chunk))
+let peek address =
+  let i = slot_for address in
+  Bytes.get_int32_be data.(i) (4 * (address - bases.(i)))
 
 let poke address w =
-  let i = find (address - (address mod chunk)) in
-  if i >= 0 then Bytes.set_int32_be data.(i) (4 * (address mod chunk)) w;
+  for i = 0 to slots - 1 do
+    if bases.(i) >= 0 && address >= bases.(i) && address < bases.(i) + lens.(i) then
+      Bytes.set_int32_be data.(i) (4 * (address - bases.(i))) w
+  done;
   pending := (address, w) :: !pending;
   incr pending_count;
   if !pending_count >= 512 then flush ()

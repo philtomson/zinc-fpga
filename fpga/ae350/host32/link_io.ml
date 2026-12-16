@@ -9,6 +9,7 @@ external mcycle : unit -> int = "ae350_mcycle"   (* CPU cycles / 2, wrapping *)
 external send_buf : bytes -> int -> unit = "ae350_link_send_buf"
 external select : int -> unit = "ae350_link_ctl"       (* 1: the machine listens to the link, not the serial pin *)
 external uart_put : int -> unit = "ae350_uart_put"
+external uart_get : unit -> int = "ae350_uart_get"   (* the console's next byte, waiting for it *)
 
 (* Drop whatever is waiting. *)
 let trace = ref false

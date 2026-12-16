@@ -35,6 +35,9 @@ while sent < len(msg):
 termios.tcdrain(fd)
 print("\nsent %d bytes in %.1f s" % (len(msg), time.time() - t0), file=sys.stderr)
 
+# SEND (with \\n and \\x04 escapes) is typed at the program once SEND_AFTER has appeared.
+send = os.environ.get("SEND", "").encode().decode("unicode_escape").encode("latin-1")
+send_after = os.environ.get("SEND_AFTER", "").encode()
 buf = b""
 last = time.time()
 while time.time() - last < quiet:
@@ -42,6 +45,10 @@ while time.time() - last < quiet:
         d = os.read(fd, 4096)
         buf += d
         last = time.time()
+        if send and send_after in buf:
+            for i in range(0, len(send), 4):
+                os.write(fd, send[i:i + 4]); time.sleep(0.02)
+            send = b""
         sys.stdout.write(d.decode("latin-1")); sys.stdout.flush()
         if b"[exit" in buf and buf.rstrip().endswith(b"]"):
             break

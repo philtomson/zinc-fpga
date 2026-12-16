@@ -24,6 +24,7 @@ let recv_byte mega =
   | exception Zinc_host.Protocol.Timeout -> -1
 
 let select _ = ()
+let uart_get () = flush stdout; match input_char stdin with c -> Char.code c | exception End_of_file -> 4
 let uart_put c = if c <> 13 then print_char (Char.chr c)
 let drain () = flush_out (); while recv_byte 0 >= 0 do () done
 let resync () = flush_out (); (get ()).Zinc_host.Protocol.resync ()
