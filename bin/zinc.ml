@@ -357,17 +357,39 @@ let ping () =
     Stdio.print_endline "ZINC")
 ;;
 
+(* The bytes [run] would send to load PROG.byte (a reset, then the code, data
+   and registers) and then start it: for a program that sends them itself,
+   such as the AE350's over its byte link (fpga/ae350/rt/linkrun.c). *)
+let image byte out =
+  let buffer = Buffer.create 65536 in
+  let link =
+    { Protocol.send = Buffer.add_string buffer
+    ; receive = (fun _ -> failwith "no board")
+    ; resync = (fun () -> ())
+    }
+  in
+  let image = Image.create ~layout:Layout.ddr (Bytecode_exe.read byte) in
+  link.send Protocol.reset_core;
+  Protocol.load link image;
+  link.send Protocol.go;
+  Stdio.Out_channel.write_all out ~data:(Buffer.contents buffer);
+  Stdio.printf "%d bytes: %d code words, %d data words\n"
+    (Buffer.length buffer) (Array.length image.code) (List.length image.data)
+;;
+
 let usage () =
   Stdio.eprintf
     "usage:\n\
     \  zinc run PROG.byte [-g N]...   load and run; print global slot N afterwards\n\
-    \  zinc ping                      check that the board answers\n";
+    \  zinc ping                      check that the board answers\n\
+    \  zinc image PROG.byte OUT       write the packets that load and start it\n";
   Stdlib.exit 2
 ;;
 
 let () =
   match List.tl_exn (Array.to_list (Sys.get_argv ())) with
   | [ "ping" ] -> ping ()
+  | [ "image"; byte; out ] -> image byte out
   | "run" :: byte :: rest ->
     let rec globals = function
       | [] -> []
