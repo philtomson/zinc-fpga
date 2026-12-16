@@ -3,5 +3,4 @@
    the table of C call sites are in Image_data, from `zinc image`. *)
 
 let () =
-  Calls.write_out "host32\n";
   Runner.run ~packets:Image_data.packets ~prims:Image_data.prims

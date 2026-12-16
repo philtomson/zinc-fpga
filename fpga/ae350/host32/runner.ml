@@ -15,15 +15,31 @@ let run ~packets ~prims =
   (match query 'P' 0 0l with
    | 0x5A494E43l -> ()
    | _ -> say "no ZINC\n"; exit 1);
-  String.iter (fun ch -> send_byte (Char.code ch)) packets;
+  (* The load packets, in slices: one stub call each. *)
+  let total = String.length packets and slice = Bytes.create 1024 in
+  let rec send_from pos =
+    if pos < total then begin
+      let n = min 1024 (total - pos) in
+      Bytes.blit_string packets pos slice 0 n;
+      send_buf slice n;
+      send_from (pos + n)
+    end
+  in
+  send_from 0;
   let table = Hashtbl.create 256 in
   List.iter (fun (pc, nargs, name) -> Hashtbl.replace table pc (nargs, name)) prims;
   let calls = ref 0 in
+  (* Where the time goes, in mega-ticks of mcycle/2: waiting for the machine, fetching
+     arguments, running the primitive, replying. *)
+  let t_wait = ref 0 and t_args = ref 0 and t_run = ref 0 and t_reply = ref 0 in
+  let per = Hashtbl.create 16 in
+  let lap = ref (mcycle ()) in
+  let tick bucket = let now = mcycle () in bucket := !bucket + ((now - !lap) land 0x7FFFFFFF); lap := now in
   packet 'A' 0 0l;
   let lost = ref 0 in
   let rec loop () =
-    match read_bytes 54 1200 with
-    | s -> lost := 0; step s
+    match read_bytes 54 30000   (* a program may compute for a long time between calls *) with
+    | s -> tick t_wait; lost := 0; step s
     | exception Timeout when !lost < 5 ->
       (* The reply never came, or part of it: forget what is in the pipe and ask again;
          awaiting is harmless to repeat, and a pending call is answered at once. *)
@@ -37,15 +53,17 @@ let run ~packets ~prims =
       let reserved = Int32.to_int (be32 s 34) in
       let nargs, name =
         try Hashtbl.find table pc with Not_found -> say "unknown host call pc\n"; exit 1 in
+      tick t_args;
       let args =
         Array.init nargs (fun k ->
           if k = 0 then accu else if k <= 4 then be32 s (38 + (4 * (k - 1))) else peek (sp + k - 1)) in
       let c = { Calls.start = heap; heap; limit = heap + reserved; globals = be32 s 22 } in
+      tick t_args;
       incr calls;
       if !Link_io.trace then say (Printf.sprintf "[%d] %s\n" !calls name);
       match Calls.run c name args with
-      | Calls.Return v -> packet 'R' 5 (Int32.of_int c.heap); packet 'K' 0 v; packet 'A' 0 0l; loop ()
-      | Calls.Raise v -> packet 'R' 5 (Int32.of_int c.heap); packet 'K' 1 v; packet 'A' 0 0l; loop ()
+      | Calls.Return v -> (let t0 = !lap in tick t_run; let d = (!lap - t0) land 0x7FFFFFFF in let (n, t) = try Hashtbl.find per name with Not_found -> (0, 0) in Hashtbl.replace per name (n + 1, t + d)); packet 'R' 5 (Int32.of_int c.heap); packet 'K' 0 v; packet 'A' 0 0l; tick t_reply; loop ()
+      | Calls.Raise v -> tick t_run; packet 'R' 5 (Int32.of_int c.heap); packet 'K' 1 v; packet 'A' 0 0l; tick t_reply; loop ()
       | Calls.Exit code -> (code, s)
       | exception Calls.Need words ->
         packet 'K' 2 (Int32.of_int (max words (2 * reserved))); packet 'A' 0 0l; loop ()
@@ -61,4 +79,8 @@ let run ~packets ~prims =
          (if code >= 0 then "exit " ^ string_of_int code
           else if u8 s 0 land 2 <> 0 then "HALTED" else "NOT HALTED")
          (hex (be32 s 10)) (hex (be32 s 14)));
+  if mcycle () <> 0 then
+    Hashtbl.iter (fun name (n, t) -> say (Printf.sprintf "[host32]   %-28s %6d calls %6d kticks/call\n" name n (t / 1000 / n))) per;
+  if mcycle () <> 0 then
+    say (Printf.sprintf "[host32] ticks (M): wait %d args %d run %d reply %d\n" (!t_wait / 1000000) (!t_args / 1000000) (!t_run / 1000000) (!t_reply / 1000000));
   select 0

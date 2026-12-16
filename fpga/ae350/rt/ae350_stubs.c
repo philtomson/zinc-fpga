@@ -24,6 +24,17 @@ value ae350_link_send(value b)
     return Val_unit;
 }
 
+/* Send [n] bytes of [buf] (an OCaml bytes) in one go. */
+value ae350_link_send_buf(value buf, value n)
+{
+    const uint8_t *p = (const uint8_t *)Bytes_val(buf);
+    for (long k = 0, len = Long_val(n); k < len; k++) {
+        while (LINK_CTL & 1) ;
+        LINK_DATA = p[k];
+    }
+    return Val_unit;
+}
+
 /* The next byte from the machine, or -1 after [mega] million cycles (800 MHz). */
 value ae350_link_recv(value mega)
 {
@@ -33,6 +44,22 @@ value ae350_link_recv(value mega)
         if (v & 0x100) return Val_long(v & 0xFF);
     } while (mcycle() - t < limit);
     return Val_long(-1);
+}
+
+/* Read [n] bytes into [buf] (an OCaml bytes) in one tight loop, so that the link's small
+ * FIFO cannot overrun while bytecode runs; each byte may take [mega] million cycles to come.
+ * The number of bytes received. */
+value ae350_link_recv_into(value buf, value n, value mega)
+{
+    uint8_t *p = (uint8_t *)Bytes_val(buf);
+    long want = Long_val(n), got = 0;
+    uint32_t limit = (uint32_t)Long_val(mega) * 1000000u;
+    while (got < want) {
+        uint32_t t = mcycle(), v;
+        while (!((v = LINK_DATA) & 0x100)) if (mcycle() - t >= limit) return Val_long(got);
+        p[got++] = (uint8_t)v;
+    }
+    return Val_long(got);
 }
 
 value ae350_link_ctl(value v) { LINK_CTL = (uint32_t)Long_val(v); return Val_unit; }

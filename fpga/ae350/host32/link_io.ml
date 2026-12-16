@@ -4,6 +4,9 @@
 
 external send_byte : int -> unit = "ae350_link_send"
 external recv_byte : int -> int = "ae350_link_recv"   (* the next byte, or -1 after this many million cycles *)
+external recv_into : bytes -> int -> int -> int = "ae350_link_recv_into"   (* bytes received *)
+external mcycle : unit -> int = "ae350_mcycle"   (* CPU cycles / 2, wrapping *)
+external send_buf : bytes -> int -> unit = "ae350_link_send_buf"
 external select : int -> unit = "ae350_link_ctl"       (* 1: the machine listens to the link, not the serial pin *)
 external uart_put : int -> unit = "ae350_uart_put"
 

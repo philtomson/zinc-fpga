@@ -245,6 +245,283 @@ let bytes_set v ~pos ~n x =
   end
 
 
+
+(* 1-D bigarrays: [custom_bigarray; kind; layout; length; data words...]; a view is
+   [custom_bigarray_view; kind; layout; length; parent; byte offset]. Kinds as in Bigarray:
+   0 float32, 1 float64, 2 sint8, 3 uint8, 4 sint16, 5 uint16, 6 int32, 7 int64, 8 caml_int,
+   9 nativeint, 12 char. *)
+module Bigarray = struct
+  let custom_bigarray = val_int (Char.code 'b')
+  let custom_bigarray_view = val_int (Char.code 'v')
+  let element_bytes = function
+    | 0 | 6 | 8 | 9 -> 4
+    | 1 | 7 -> 8
+    | 2 | 3 | 12 -> 1
+    | 4 | 5 -> 2
+    | kind -> raise (Unsupported (Printf.sprintf "bigarray kind %d" kind))
+  let kind ba = int_of (field ba 1)
+  let layout ba = int_of (field ba 2)
+  let length ba = int_of (field ba 3)
+  let data_word = 4
+
+  let rec resolve ba ~ofs =
+    if Int32.equal (field ba 0) custom_bigarray_view
+    then resolve (field ba 4) ~ofs:(ofs + int_of (field ba 5))
+    else ba, ofs
+
+  let read ba ~ofs ~n =
+    let ba, ofs = resolve ba ~ofs in
+    let x = ref 0L in
+    for k = 0 to n - 1 do
+      let byte_ofs = ofs + k in
+      let w = field ba (data_word + (byte_ofs / 4)) in
+      let byte = Int32.to_int (Int32.logand (Int32.shift_right_logical w (8 * (byte_ofs mod 4))) 0xFFl) in
+      x := Int64.logor !x (Int64.shift_left (Int64.of_int byte) (8 * k))
+    done;
+    !x
+
+  let write ba ~ofs ~n x =
+    let ba, ofs = resolve ba ~ofs in
+    for k = 0 to n - 1 do
+      let byte_ofs = ofs + k in
+      let i = data_word + (byte_ofs / 4) in
+      let shift = 8 * (byte_ofs mod 4) in
+      let byte = Int32.of_int (Int64.to_int (Int64.logand (Int64.shift_right_logical x (8 * k)) 0xFFL)) in
+      let w = field ba i in
+      set_field ba i (Int32.logor (Int32.logand w (Int32.lognot (Int32.shift_left 0xFFl shift))) (Int32.shift_left byte shift))
+    done
+
+  let create c ~kind ~layout ~length =
+    let words = ((length * element_bytes kind) + 3) / 4 in
+    alloc c ~tag:custom_tag ([ custom_bigarray; val_int kind; val_int layout; val_int length ] @ List.init words (fun _ -> 0l))
+
+  let get c ba i =
+    let k = kind ba in
+    let n = element_bytes k in
+    let x = read ba ~ofs:(i * n) ~n in
+    let sign bits = let unused = 64 - bits in Int64.shift_right (Int64.shift_left x unused) unused in
+    match k with
+    | 0 -> float c (Int32.float_of_bits (Int64.to_int32 x))
+    | 1 -> float c (Int64.float_of_bits x)
+    | 2 -> val_int (Int64.to_int (sign 8))
+    | 4 -> val_int (Int64.to_int (sign 16))
+    | 3 | 5 | 12 -> val_int (Int64.to_int x)
+    | 6 -> int32_box c ~id:custom_int32 (Int64.to_int32 x)
+    | 7 -> int64 c x
+    | 8 -> val_int (Int64.to_int x)
+    | 9 -> int32_box c ~id:custom_nativeint (Int64.to_int32 x)
+    | _ -> raise (Unsupported "bigarray kind")
+
+  let set ba i v =
+    let k = kind ba in
+    let n = element_bytes k in
+    let x =
+      match k with
+      | 0 -> Int64.of_int32 (Int32.bits_of_float (float_value v))
+      | 1 -> Int64.bits_of_float (float_value v)
+      | 2 | 3 | 4 | 5 | 12 | 8 -> Int64.of_int (int_of v)
+      | 6 | 9 -> Int64.of_int32 (field v 1)
+      | 7 -> int64_value v
+      | _ -> raise (Unsupported "bigarray kind")
+    in
+    write ba ~ofs:(i * n) ~n x
+
+  (* Fortran layout (1) indexes from 1. *)
+  let index ba i = if layout ba = 1 then i - 1 else i
+end
+
+
+(* The parser and lexer automata of runtime/parsing.c and runtime/lexing.c (host/engines.ml). *)
+module Engines = struct
+  exception Failure_lexing_empty_token
+
+  (* Byte [i] of a string block, and 16-bit table entries (little-endian). *)
+  let ushort s i = byte_at s (2 * i) lor (byte_at s ((2 * i) + 1) lsl 8)
+  let short s i = let v = ushort s i in if v >= 0x8000 then v - 0x10000 else v
+
+  let errcode = 256
+
+  let parse_engine ~tables ~env ~cmd ~arg =
+    let t n = field tables n in
+    let short_t n i = short (t n) i in
+    let e n = field env n in
+    let set_e n x = set_field env n x in
+    let ie n = int_of (e n) in
+    let tablesize = int_of (t 10) in
+    let state = ref 0 and sp = ref 0 and errflag = ref 0 and n = ref 0 and n2 = ref 0 in
+    let save () = set_e 13 (val_int !sp); set_e 14 (val_int !state); set_e 15 (val_int !errflag) in
+    let restore () = sp := ie 13; state := ie 14; errflag := ie 15 in
+    let curr_char () = ie 6 in
+    let in_table n1 x ~expect =
+      n2 := n1 + x;
+      n1 <> 0 && !n2 >= 0 && !n2 <= tablesize && short_t 12 !n2 = expect
+    in
+    (* Tables: transl_const 1, transl_block 2, lhs 3, len 4, defred 5, dgoto 6, sindex 7,
+       rindex 8, gindex 9, tablesize 10, table 11, check 12. Env: s_stack 0, v_stack 1,
+       symb_start_stack 2, symb_end_stack 3, stacksize 4, stackbase 5, curr_char 6, lval 7,
+       symb_start 8, symb_end 9, asp 10, rule_len 11, rule_number 12, sp 13, state 14,
+       errflag 15. Output codes: read_token 0, raise_parse_error 1, grow_stacks_1 2,
+       grow_stacks_2 3, compute_semantic_action 4, call_error_function 5. *)
+    let rec loop () =
+      n := short_t 5 !state;
+      if !n <> 0 then reduce ()
+      else if curr_char () >= 0 then testshift ()
+      else (save (); 0)
+    and testshift () =
+      let c = curr_char () in
+      if in_table (short_t 7 !state) c ~expect:c then shift ()
+      else if in_table (short_t 8 !state) c ~expect:c then (n := short_t 11 !n2; reduce ())
+      else if !errflag > 0 then recover ()
+      else (save (); 5)
+    and recover () =
+      if !errflag < 3 then begin
+        errflag := 3;
+        let rec discard () =
+          let state1 = int_of (field (e 0) !sp) in
+          if in_table (short_t 7 state1) errcode ~expect:errcode then shift_recover ()
+          else if !sp <= ie 5 then 1
+          else (decr sp; discard ())
+        in
+        discard ()
+      end
+      else if curr_char () = 0 then 1
+      else (set_e 6 (val_int (-1)); loop ())
+    and shift () =
+      set_e 6 (val_int (-1));
+      if !errflag > 0 then decr errflag;
+      shift_recover ()
+    and shift_recover () =
+      state := short_t 11 !n2;
+      incr sp;
+      if !sp < ie 4 then push () else (save (); 2)
+    and push () =
+      set_field (e 0) !sp (val_int !state);
+      set_field (e 1) !sp (e 7);
+      set_field (e 2) !sp (e 8);
+      set_field (e 3) !sp (e 9);
+      loop ()
+    and reduce () =
+      let len = short_t 4 !n in
+      set_e 10 (val_int !sp);
+      set_e 12 (val_int !n);
+      set_e 11 (val_int len);
+      sp := !sp - len + 1;
+      let lhs = short_t 3 !n in
+      let state1 = int_of (field (e 0) (!sp - 1)) in
+      if in_table (short_t 9 lhs) state1 ~expect:state1 then state := short_t 11 !n2
+      else state := short_t 6 lhs;
+      if !sp < ie 4 then semantic_action () else (save (); 3)
+    and semantic_action () = save (); 4
+    in
+    let result =
+      match cmd with
+      | 0 -> state := 0; sp := ie 13; errflag := 0; loop ()
+      | 1 ->
+        restore ();
+        if is_int arg then begin
+          set_e 6 (field (t 1) (int_of arg));
+          set_e 7 (val_int 0)
+        end else begin
+          let tag = tag_of arg in
+          set_e 6 (field (t 2) tag);
+          set_e 7 (field arg 0)
+        end;
+        testshift ()
+      | 2 -> restore (); push ()
+      | 3 -> restore (); semantic_action ()
+      | 4 ->
+        restore ();
+        set_field (e 0) !sp (val_int !state);
+        set_field (e 1) !sp arg;
+        let asp = ie 10 in
+        let end_ = field (e 3) asp in
+        set_field (e 3) !sp end_;
+        if !sp > asp then set_field (e 2) !sp end_;
+        loop ()
+      | 5 -> restore (); recover ()
+      | c -> failwith (Printf.sprintf "caml_parse_engine: bad command %d" c)
+    in
+    val_int result
+
+  (* The lexer, with ([new_]) or without memory of positions. *)
+  let lex_engine ~new_ ~tbl ~start_state ~lexbuf =
+    let t n = field tbl n in
+    let l n = int_of (field lexbuf n) in
+    let set_l n x = set_field lexbuf n (val_int x) in
+    let mem () = field lexbuf 9 in
+    (* Lexbuf: lex_buffer 1, lex_buffer_len 2, lex_start_pos 4, lex_curr_pos 5, lex_last_pos 6,
+       lex_last_action 7, lex_eof_reached 8, lex_mem 9. Lextab: base 0, backtrk 1, default 2,
+       trans 3, check 4, base_code 5, backtrk_code 6, default_code 7, trans_code 8,
+       check_code 9, code 10. *)
+    let run ~curr_pos pc =
+      let code = t 10 in
+      let rec go pc =
+        let dst = byte_at code pc in
+        if dst <> 0xff then begin
+          let src = byte_at code (pc + 1) in
+          let v =
+            if src = 0xff then (match curr_pos with Some p -> val_int p | None -> val_int (-1))
+            else field (mem ()) src
+          in
+          set_field (mem ()) dst v;
+          go (pc + 2)
+        end
+      in
+      go pc
+    in
+    let state = ref start_state in
+    if !state >= 0 then begin
+      let curr = l 5 in
+      set_l 6 curr; set_l 4 curr; set_l 7 (-1)
+    end else state := - !state - 1;
+    let rec step () =
+      let base = short (t 0) !state in
+      if base < 0 then begin
+        if new_ then run ~curr_pos:None (ushort (t 5) !state);
+        -base - 1
+      end else begin
+        let backtrk = short (t 1) !state in
+        if backtrk >= 0 then begin
+          if new_ then run ~curr_pos:None (ushort (t 6) !state);
+          set_l 6 (l 5);
+          set_l 7 backtrk
+        end;
+        let curr = l 5 in
+        if curr >= l 2 && Int32.equal (field lexbuf 8) (val_int 0) then - !state - 1
+        else begin
+          let c =
+            if curr >= l 2 then 256
+            else begin
+              let ch = byte_at (field lexbuf 1) curr in
+              set_l 5 (curr + 1);
+              ch
+            end
+          in
+          let pstate = !state in
+          if short (t 4) (base + c) = !state then state := short (t 3) (base + c)
+          else state := short (t 2) !state;
+          if !state < 0 then begin
+            set_l 5 (l 6);
+            let action = l 7 in
+            if action = -1 then raise Failure_lexing_empty_token else action
+          end else begin
+            if new_ then begin
+              let base_code = ushort (t 5) pstate in
+              let pc_off =
+                if short (t 9) (base_code + c) = pstate then ushort (t 8) (base_code + c)
+                else ushort (t 7) pstate
+              in
+              if pc_off > 0 then run ~curr_pos:(Some (l 5)) pc_off
+            end;
+            if c = 256 then set_field lexbuf 8 (val_int 0);
+            step ()
+          end
+        end
+      end
+    in
+    val_int (step ())
+end
+
 let float_unary = function
   | "caml_sqrt_float" -> Some sqrt | "caml_exp_float" -> Some exp | "caml_log_float" -> Some log
   | "caml_log10_float" -> Some log10 | "caml_log2_float" -> Some (fun x -> log x /. log 2.)
@@ -681,4 +958,71 @@ let run c name (args : int32 array) =
   | "caml_sys_convert_signal_number" | "caml_sys_rev_convert_signal_number" -> Return (arg 0)
   | _ when boxed_op name <> None ->
     (match boxed_op name with Some (kind, op) -> boxed c ~kind op arg | None -> assert false)
+  (* Bigarrays *)
+  | "caml_ba_create" ->
+    let dims = arg 2 in
+    if size_of dims <> 1 then raise (Unsupported "caml_ba_create: more than one dimension");
+    let length = int_of (field dims 0) in
+    if length < 0 then Raise (invalid_argument c "Bigarray.create: negative dimension")
+    else Return (Bigarray.create c ~kind:(iarg 0) ~layout:(iarg 1) ~length)
+  | "caml_ba_get_1" | "caml_ba_unsafe_get_1" ->
+    let ba = arg 0 in
+    let i = Bigarray.index ba (iarg 1) in
+    if i < 0 || i >= Bigarray.length ba then Raise (invalid_argument c "index out of bounds")
+    else Return (Bigarray.get c ba i)
+  | "caml_ba_set_1" | "caml_ba_unsafe_set_1" ->
+    let ba = arg 0 in
+    let i = Bigarray.index ba (iarg 1) in
+    if i < 0 || i >= Bigarray.length ba then Raise (invalid_argument c "index out of bounds")
+    else (Bigarray.set ba i (arg 2); Return unit)
+  | "caml_ba_dim_1" | "caml_ba_dim" -> Return (val_int (Bigarray.length (arg 0)))
+  | "caml_ba_num_dims" -> Return (val_int 1)
+  | "caml_ba_kind" -> Return (val_int (Bigarray.kind (arg 0)))
+  | "caml_ba_layout" -> Return (val_int (Bigarray.layout (arg 0)))
+  | "caml_ba_blit" ->
+    let src = arg 0 and dst = arg 1 in
+    let n = Bigarray.length src * Bigarray.element_bytes (Bigarray.kind src) in
+    for k = 0 to n - 1 do Bigarray.write dst ~ofs:k ~n:1 (Bigarray.read src ~ofs:k ~n:1) done;
+    Return unit
+  | "caml_ba_sub" ->
+    (* A view sharing the data (blits through it must land). *)
+    let ba = arg 0 in
+    let kind = Bigarray.kind ba in
+    let ofs = Bigarray.index ba (iarg 1) and len = iarg 2 in
+    if ofs < 0 || len < 0 || ofs + len > Bigarray.length ba
+    then Raise (invalid_argument c "Bigarray.Array1.sub: bad sub-array")
+    else begin
+      let parent, byte_ofs = Bigarray.resolve ba ~ofs:(ofs * Bigarray.element_bytes kind) in
+      Return (alloc c ~tag:0
+        [ Bigarray.custom_bigarray_view; val_int kind; val_int (Bigarray.layout ba); val_int len; parent; val_int byte_ofs ])
+    end
+  | "caml_ba_fill" ->
+    let ba = arg 0 in
+    for i = 0 to Bigarray.length ba - 1 do Bigarray.set ba i (arg 1) done;
+    Return unit
+  | "caml_ba_uint8_get16" | "caml_ba_uint8_get32" | "caml_ba_uint8_get64" ->
+    let n = if String.ends_with ~suffix:"16" name then 2 else if String.ends_with ~suffix:"32" name then 4 else 8 in
+    let ba = arg 0 and i = iarg 1 in
+    if i < 0 || i > Bigarray.length ba - n then Raise (invalid_argument c "index out of bounds")
+    else begin
+      let x = Bigarray.read ba ~ofs:i ~n in
+      match n with
+      | 2 -> Return (val_int (Int64.to_int x))
+      | 4 -> Return (int32_box c ~id:custom_int32 (Int64.to_int32 x))
+      | _ -> Return (int64 c x)
+    end
+  | "caml_ba_uint8_set16" | "caml_ba_uint8_set32" | "caml_ba_uint8_set64" ->
+    let n = if String.ends_with ~suffix:"16" name then 2 else if String.ends_with ~suffix:"32" name then 4 else 8 in
+    let ba = arg 0 and i = iarg 1 in
+    if i < 0 || i > Bigarray.length ba - n then Raise (invalid_argument c "index out of bounds")
+    else begin
+      let x = match n with 2 -> Int64.of_int (iarg 2) | 4 -> Int64.of_int32 (field (arg 2) 1) | _ -> int64_value (arg 2) in
+      Bigarray.write ba ~ofs:i ~n x;
+      Return unit
+    end
+  | "caml_parse_engine" -> Return (Engines.parse_engine ~tables:(arg 0) ~env:(arg 1) ~cmd:(iarg 2) ~arg:(arg 3))
+  | "caml_lex_engine" | "caml_new_lex_engine" ->
+    (match Engines.lex_engine ~new_:(name = "caml_new_lex_engine") ~tbl:(arg 0) ~start_state:(iarg 1) ~lexbuf:(arg 2) with
+     | v -> Return v
+     | exception Engines.Failure_lexing_empty_token -> Raise (failure c "lexing: empty token"))
   | name -> raise (Unsupported name)

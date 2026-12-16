@@ -27,3 +27,20 @@ let select _ = ()
 let uart_put c = if c <> 13 then print_char (Char.chr c)
 let drain () = flush_out (); while recv_byte 0 >= 0 do () done
 let resync () = flush_out (); (get ()).Zinc_host.Protocol.resync ()
+
+let recv_into b n mega =
+  flush_out ();
+  !timeout := max 0.5 (float_of_int mega /. 800.);
+  let got = ref 0 in
+  (try
+     while !got < n do
+       let s = (get ()).Zinc_host.Protocol.receive (n - !got) in
+       Bytes.blit_string s 0 b !got (String.length s);
+       got := !got + String.length s
+     done
+   with Zinc_host.Protocol.Timeout -> ());
+  !got
+
+let mcycle () = 0
+
+let send_buf b n = Buffer.add_subbytes out b 0 n
