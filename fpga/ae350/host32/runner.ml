@@ -26,12 +26,12 @@ let serve ~prims () =
   List.iter (fun (pc, nargs, name) -> Hashtbl.replace table pc (nargs, name)) prims;
   let add_sites () = List.iter (fun (pc, n, name) -> Hashtbl.replace table pc (n, name)) !Calls.new_sites; Calls.new_sites := [] in
   let calls = ref 0 in
-  (* Where the time goes, in mega-ticks of mcycle/2: waiting for the machine, fetching
+  (* Where the time goes, summed in kilo-ticks (a 31-bit int would wrap at 2^30 ticks) of mcycle/2: waiting for the machine, fetching
      arguments, running the primitive, replying. *)
   let t_wait = ref 0 and t_args = ref 0 and t_run = ref 0 and t_reply = ref 0 in
   let per = Hashtbl.create 16 in
   let lap = ref (mcycle ()) in
-  let tick bucket = let now = mcycle () in bucket := !bucket + ((now - !lap) land 0x7FFFFFFF); lap := now in
+  let tick bucket = let now = mcycle () in bucket := !bucket + (((now - !lap) land 0x3FFFFFFF) / 1000); lap := now in
   packet 'A' 0 0l;
   let lost = ref 0 in
   let rec loop () =
@@ -58,9 +58,9 @@ let serve ~prims () =
       let c = { Calls.start = heap; heap; limit = heap + reserved; globals = be32 s 22 } in
       tick t_args;
       incr calls;
-      if !Link_io.trace then say (Printf.sprintf "[%d] %s\n" !calls name);
+      if !Link_io.trace then say (Printf.sprintf "[%d] %s pk=%d\n" !calls name !Link.packets);
       match (if name.[0] = '@' then Calls.effect_op c name ~accu ~sp else Calls.run c name args) with
-      | Calls.Return v -> Calls.flush_code (); add_sites (); (let t0 = !lap in tick t_run; let d = (!lap - t0) land 0x7FFFFFFF in let (n, t) = try Hashtbl.find per name with Not_found -> (0, 0) in Hashtbl.replace per name (n + 1, t + d)); packet 'R' 5 (Int32.of_int c.heap); packet 'K' 0 v; packet 'A' 0 0l; tick t_reply; loop ()
+      | Calls.Return v -> Calls.flush_code (); add_sites (); (let t0 = !lap in tick t_run; let d = ((!lap - t0) land 0x3FFFFFFF) / 1000 in let (n, t) = try Hashtbl.find per name with Not_found -> (0, 0) in Hashtbl.replace per name (n + 1, t + d)); packet 'R' 5 (Int32.of_int c.heap); packet 'K' 0 v; packet 'A' 0 0l; tick t_reply; loop ()
       | Calls.Raise v -> Calls.flush_code (); add_sites (); tick t_run; packet 'R' 5 (Int32.of_int c.heap); packet 'K' 1 v; packet 'A' 0 0l; tick t_reply; loop ()
       | Calls.Set_globals g -> Calls.flush_code (); packet 'K' 3 g; packet 'R' 5 (Int32.of_int c.heap); packet 'K' 0 unit_value; packet 'A' 0 0l; tick t_reply; loop ()
       | Calls.Exit code -> (code, s)
@@ -79,9 +79,9 @@ let serve ~prims () =
           else if u8 s 0 land 2 <> 0 then "HALTED" else "NOT HALTED")
          (hex (be32 s 10)) (hex (be32 s 14)));
   if mcycle () <> 0 then
-    Hashtbl.iter (fun name (n, t) -> say (Printf.sprintf "[host32]   %-28s %6d calls %6d kticks/call\n" name n (t / 1000 / n))) per;
+    Hashtbl.iter (fun name (n, t) -> say (Printf.sprintf "[host32]   %-28s %6d calls %6d kticks/call\n" name n (t / n))) per;
   if mcycle () <> 0 then
-    say (Printf.sprintf "[host32] ticks (M): wait %d args %d run %d reply %d\n" (!t_wait / 1000000) (!t_args / 1000000) (!t_run / 1000000) (!t_reply / 1000000));
+    say (Printf.sprintf "[host32] ticks (M): wait %d args %d run %d reply %d\n" (!t_wait / 1000) (!t_args / 1000) (!t_run / 1000) (!t_reply / 1000));
   code
 
 let run ?(blob_len = 0) ?(exe = { Calls.symb = ""; crcs = ""; prims = [||]; code_words = 0 }) ~packets ~prims () =

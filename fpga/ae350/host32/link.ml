@@ -20,7 +20,9 @@ let packet_buf = Bytes.create 9
 let pending : (int * int32) list ref = ref []
 let pending_count = ref 0
 
+let packets = ref 0
 let raw_packet cmd address data =
+  incr packets;
   Bytes.set packet_buf 0 cmd;
   Bytes.set_int32_be packet_buf 1 (Int32.of_int address);
   Bytes.set_int32_be packet_buf 5 data;
