@@ -227,8 +227,13 @@ void _exit(int status)
     putch('0' + (status / 10) % 10); putch('0' + status % 10);
     putch(']'); putch('\r'); putch('\n');
     while (!(UREG(LSR) & 0x40)) ;                 /* transmitter empty */
-    __asm__ volatile ("csrci 0x7ca, 3");          /* caches off, as the ROM expects */
+    /* Leave the caches empty, then off, as the ROM expects: dirty D-cache lines must not
+       outlive the program and land on the next one's image, and stale I-cache lines must not
+       run when the next program turns the I-cache on (fence.i only invalidates it while it is
+       on, so it comes before the caches go off). */
+    __asm__ volatile ("csrw 0x7cc, 6");
     __asm__ volatile (".word 0x0000100f");   /* fence.i */
+    __asm__ volatile ("csrci 0x7ca, 3");
     ((void (*)(void))ROM)();
     for (;;) ;
 }

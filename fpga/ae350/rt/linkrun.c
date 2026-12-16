@@ -25,8 +25,9 @@ void exit(int code)
 {
     (void)code;
     while (!(UREG(LSR) & 0x40)) ;           /* transmitter empty */
-    __asm__ volatile("csrci 0x7ca, 3");     /* caches off, as the ROM expects */
+    __asm__ volatile ("csrw 0x7cc, 6");     /* leave the caches empty, then off (see platform.c) */
     __asm__ volatile(".word 0x0000100f");   /* fence.i */
+    __asm__ volatile("csrci 0x7ca, 3");
     ((void (*)(void))0x80000000u)();        /* back to the boot ROM */
     for (;;) ;
 }
