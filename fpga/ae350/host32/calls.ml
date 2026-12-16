@@ -708,6 +708,80 @@ let alloc_stack c (arg : int -> int32) =
     poke (r + record_live) 1l;
     Return (Int32.add (pointer ~word:r) 1l)
 
+(* ---- Files: the read-only bundle (the Link_io fs functions), and a writable in-memory file system over
+   it. RAM files are named by the path given, live in the heap and last until the program
+   exits; their descriptors start at ram_base. ---- *)
+type ramfile = { mutable data : Bytes.t; mutable len : int }
+type handle = { file : ramfile; mutable pos : int }
+let ram : (string, ramfile) Hashtbl.t = Hashtbl.create 8
+let handles : (int, handle) Hashtbl.t = Hashtbl.create 8
+let ram_base = 1 lsl 20
+let next_ram_fd = ref ram_base
+
+let ram_write h s =
+  let n = String.length s in
+  let f = h.file in
+  if h.pos + n > Bytes.length f.data then begin
+    let bigger = Bytes.make (max (h.pos + n) (2 * Bytes.length f.data + 64)) '\000' in
+    Bytes.blit f.data 0 bigger 0 f.len;
+    f.data <- bigger
+  end;
+  if h.pos > f.len then Bytes.fill f.data f.len (h.pos - f.len) '\000';
+  Bytes.blit_string s 0 f.data h.pos n;
+  h.pos <- h.pos + n;
+  if h.pos > f.len then f.len <- h.pos
+
+let f_read fd len =
+  if fd < ram_base then fs_read fd len
+  else begin
+    let h = Hashtbl.find handles fd in
+    let n = max 0 (min len (h.file.len - h.pos)) in
+    let s = Bytes.sub_string h.file.data h.pos n in
+    h.pos <- h.pos + n;
+    s
+  end
+let f_seek fd p = if fd < ram_base then fs_seek fd p else (Hashtbl.find handles fd).pos <- p
+let f_size fd = if fd < ram_base then fs_size fd else (Hashtbl.find handles fd).file.len
+let f_close fd = if fd < ram_base then fs_close fd else Hashtbl.remove handles fd
+let f_exists p = Hashtbl.mem ram p || fs_exists p
+let f_is_dir p = fs_is_dir p
+let f_read_dir p =
+  let d = if p <> "" && p.[String.length p - 1] = '/' then p else p ^ "/" in
+  let ld = String.length d in
+  let mine = Hashtbl.fold (fun name _ acc ->
+    if String.length name > ld && String.sub name 0 ld = d && not (String.contains_from name ld '/')
+    then String.sub name ld (String.length name - ld) :: acc else acc) ram [] in
+  List.sort_uniq compare (fs_read_dir p @ mine)
+
+(* open: flags are the Open_* constructors' numbers. Raises Not_found-like errors as strings. *)
+let f_open path flags =
+  let has n = List.mem n flags in
+  let writing = has 1 || has 2 || has 3 || has 4 in
+  let handle f ~append =
+    let fd = !next_ram_fd in
+    incr next_ram_fd;
+    Hashtbl.replace handles fd { file = f; pos = (if append then f.len else 0) };
+    Ok fd in
+  match Hashtbl.find_opt ram path with
+  | Some f ->
+    if has 3 && has 5 then Error (path ^ ": File exists")
+    else begin
+      if has 4 then f.len <- 0;
+      handle f ~append:(has 2)
+    end
+  | None ->
+    if writing then begin
+      if fs_exists path then Error (path ^ ": Read-only file system")
+      else if has 3 then begin
+        let f = { data = Bytes.create 0; len = 0 } in
+        Hashtbl.replace ram path f;
+        handle f ~append:false
+      end else Error (path ^ ": No such file or directory")
+    end else begin
+      let fd = fs_open path in
+      if fd < 0 then Error (path ^ ": No such file or directory") else Ok fd
+    end
+
 (* Input channels: a buffer per descriptor. Descriptor 0 is the console, read a line at a time
    (echoed, with backspace; Ctrl-D ends the input); files come from Link_io's file system. *)
 type input = { mutable buf : string; mutable pos : int; mutable offset : int; mutable eof : bool }
@@ -739,7 +813,7 @@ let console_line st =
 let fill fd st =
   if st.eof then 0
   else begin
-    let more = if fd = 0 then console_line st else fs_read fd 65536 in
+    let more = if fd = 0 then console_line st else f_read fd 65536 in
     if fd <> 0 && more = "" then st.eof <- true;
     st.buf <- String.sub st.buf st.pos (available st) ^ more;
     st.pos <- 0;
@@ -930,31 +1004,43 @@ let renumber_code (code : int32 array) =
   walk 0;
   List.rev !sites
 
+(* Output to a channel: the console for the standard ones, else a RAM file. *)
+let emit c fd s =
+  if fd < ram_base then write_out s
+  else begin
+    match Hashtbl.find_opt handles fd with
+    | Some h -> ram_write h s
+    | None -> ignore c
+  end;
+  Return unit
+
 let run c name (args : int32 array) =
   let arg n = args.(n) in
   let iarg n = int_of (arg n) in
   match name with
   | "caml_sys_open" ->
     let path = string_value (arg 0) in
-    let fd = fs_open path in
-    if fd < 0 then Raise (sys_error c (path ^ ": No such file or directory")) else Return (val_int fd)
+    let rec flags l = if is_int l then [] else int_of (field l 0) :: flags (field l 1) in
+    (match f_open path (flags (arg 1)) with
+     | Ok fd -> Return (val_int fd)
+     | Error msg -> Raise (sys_error c msg))
   | "caml_sys_close" ->
-    fs_close (iarg 0); Hashtbl.remove inputs (iarg 0); Return unit
+    f_close (iarg 0); Hashtbl.remove inputs (iarg 0); Return unit
   | "caml_ml_close_channel" ->
     let fd = chan_fd (arg 0) in
-    if fd > 2 then fs_close fd;
+    if fd > 2 then f_close fd;
     Hashtbl.remove inputs fd;
     Return unit
-  | "caml_sys_file_exists" -> Return (bool (fs_exists (string_value (arg 0))))
+  | "caml_sys_file_exists" -> Return (bool (f_exists (string_value (arg 0))))
   | "caml_sys_is_directory" ->
     let path = string_value (arg 0) in
-    if fs_exists path then Return (bool (fs_is_dir path))
+    if f_exists path then Return (bool (f_is_dir path))
     else Raise (sys_error c (path ^ ": No such file or directory"))
   | "caml_sys_is_regular_file" ->
     let path = string_value (arg 0) in
-    Return (bool (fs_exists path && not (fs_is_dir path)))
+    Return (bool (f_exists path && not (f_is_dir path)))
   | "caml_sys_read_directory" ->
-    let strings = List.map (fun e -> string c e) (fs_read_dir (string_value (arg 0))) in
+    let strings = List.map (fun e -> string c e) (f_read_dir (string_value (arg 0))) in
     Return (if strings = [] then atom 0 else alloc c ~tag:0 strings)
   | "caml_sys_getcwd" -> Return (string c "/")
   | "caml_sys_isatty" -> Return (bool (iarg 0 <= 2))
@@ -1005,11 +1091,11 @@ let run c name (args : int32 array) =
     let fd = chan_fd (arg 0) in
     let st = input_state fd in
     let pos = if name = "caml_ml_seek_in" then iarg 1 else Int64.to_int (int64_value (arg 1)) in
-    fs_seek fd pos;
+    f_seek fd pos;
     st.buf <- ""; st.pos <- 0; st.offset <- pos; st.eof <- false;
     Return unit
   | "caml_ml_pos_in" -> let st = input_state (chan_fd (arg 0)) in Return (val_int (st.offset - available st))
-  | "caml_ml_channel_size" -> Return (val_int (fs_size (chan_fd (arg 0))))
+  | "caml_ml_channel_size" -> Return (val_int (f_size (chan_fd (arg 0))))
   | "caml_alloc_stack" -> alloc_stack c arg
   | "caml_continuation_use_noexc" -> Return (continuation_use (arg 0))
   | "caml_continuation_use_and_update_handler_noexc" ->
@@ -1038,12 +1124,35 @@ let run c name (args : int32 array) =
     Return (cons stdout (cons stderr (val_int 0)))
   | "caml_ml_flush" -> Return unit
   | "caml_ml_output" | "caml_ml_output_bytes" ->
-    let s = string_value (arg 1) in
-    write_out (String.sub s (iarg 2) (iarg 3));
-    Return unit
-  | "caml_ml_output_char" ->
-    write_out (String.make 1 (Char.chr (iarg 1 land 0xFF)));
-    Return unit
+    emit c (chan_fd (arg 0)) (String.sub (string_value (arg 1)) (iarg 2) (iarg 3))
+  | "caml_ml_output_char" -> emit c (chan_fd (arg 0)) (String.make 1 (Char.chr (iarg 1 land 0xFF)))
+  | "caml_ml_output_int" ->
+    let n = Int32.of_int (iarg 1) in
+    let b = Bytes.create 4 in
+    Bytes.set_int32_be b 0 n;
+    emit c (chan_fd (arg 0)) (Bytes.to_string b)
+  | "caml_ml_seek_out" | "caml_ml_seek_out_64" ->
+    let fd = chan_fd (arg 0) in
+    if fd < ram_base then Raise (sys_error c "Illegal seek")
+    else begin
+      let pos = if name = "caml_ml_seek_out" then iarg 1 else Int64.to_int (int64_value (arg 1)) in
+      f_seek fd pos; Return unit
+    end
+  | "caml_ml_pos_out" | "caml_ml_pos_out_64" ->
+    let fd = chan_fd (arg 0) in
+    if fd < ram_base then Return (val_int 0)
+    else if name = "caml_ml_pos_out" then Return (val_int (Hashtbl.find handles fd).pos)
+    else Return (int64 c (Int64.of_int (Hashtbl.find handles fd).pos))
+  | "caml_sys_remove" ->
+    let path = string_value (arg 0) in
+    if Hashtbl.mem ram path then (Hashtbl.remove ram path; Return unit)
+    else if fs_exists path then Raise (sys_error c (path ^ ": Read-only file system"))
+    else Raise (sys_error c (path ^ ": No such file or directory"))
+  | "caml_sys_rename" ->
+    let src = string_value (arg 0) and dst = string_value (arg 1) in
+    (match Hashtbl.find_opt ram src with
+     | Some f -> Hashtbl.remove ram src; Hashtbl.replace ram dst f; Return unit
+     | None -> Raise (sys_error c (src ^ ": No such file or directory")))
   | "caml_sys_exit" -> Exit (iarg 0)
   | "caml_ml_string_length" | "caml_ml_bytes_length" -> Return (val_int (str_length (arg 0)))
   | "caml_create_bytes" -> Return (string c (String.make (iarg 0) '\000'))
