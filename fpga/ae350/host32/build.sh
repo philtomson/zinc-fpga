@@ -24,8 +24,8 @@ with open(out, "w") as f:
     f.write("let packets = \"" + "".join("\\x%02x" % b for b in data) + "\"\n")
     f.write("let prims = [\n  " + ";\n  ".join(lines) + " ]\n")
 PY
-cp "$here/link.ml" "$here/calls.ml" "$here/probe.ml" "$work/"
-(cd "$work" && "$OUT/ocamlc-rv32" link.ml calls.ml image_data.ml probe.ml -o probe.byte)
+cp "$here/link_io.ml" "$here/link.ml" "$here/calls.ml" "$here/runner.ml" "$here/probe.ml" "$work/"
+(cd "$work" && "$OUT/ocamlc-rv32" link_io.ml link.ml calls.ml runner.ml image_data.ml probe.ml -o probe.byte)
 export PATH="$XPACK/bin:$OUT:$PATH"
 riscv32-unknown-elf-gcc -Os -I"$SRC/runtime" -c "$here/../rt/ae350_stubs.c" -o "$work/ae350_stubs.o"
 EXTRA_OBJS="$work/ae350_stubs.o" "$here/../rt/build-image.sh" "$work/probe.byte" "$out"

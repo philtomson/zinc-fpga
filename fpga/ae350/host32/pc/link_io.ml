@@ -1,0 +1,29 @@
+(* The AE350's link and console (../link_io.ml) over the board's serial port. *)
+
+let trace = ref false
+let link : Zinc_host.Protocol.link option ref = ref None
+let timeout : float ref ref = ref (ref 5.0)
+
+let attach l t = link := Some l; timeout := t
+let get () = match !link with Some l -> l | None -> failwith "no board"
+
+let out = Buffer.create 4096
+let flush_out () =
+  if Buffer.length out > 0 then begin
+    (get ()).Zinc_host.Protocol.send (Buffer.contents out);
+    Buffer.clear out
+  end
+
+let send_byte b = Buffer.add_char out (Char.chr (b land 0xFF))
+
+let recv_byte mega =
+  flush_out ();
+  !timeout := if mega = 0 then 0.002 else max 0.5 (float_of_int mega /. 800.);
+  match (get ()).Zinc_host.Protocol.receive 1 with
+  | s -> Char.code s.[0]
+  | exception Zinc_host.Protocol.Timeout -> -1
+
+let select _ = ()
+let uart_put c = if c <> 13 then print_char (Char.chr c)
+let drain () = flush_out (); while recv_byte 0 >= 0 do () done
+let resync () = flush_out (); (get ()).Zinc_host.Protocol.resync ()

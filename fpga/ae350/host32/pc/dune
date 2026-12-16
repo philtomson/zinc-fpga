@@ -1,0 +1,15 @@
+; The AE350's host-call code (../calls.ml, ../runner.ml, ../link.ml) run on the PC
+; over the board's serial port, for fast development: the same OCaml, with
+; int32 words, against the real machine. Compare with `zinc run`.
+
+(copy_files ../link.ml)
+(copy_files ../calls.ml)
+(copy_files ../runner.ml)
+(copy_files ../../../../bin/serial.ml)
+
+(executable
+ (name main)
+ (flags (:standard -w -a))
+ (libraries zinc_isa zinc_host unix base stdio)
+ (preprocess
+  (pps ppx_jane)))

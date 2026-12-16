@@ -2,10 +2,7 @@
    byte link. Addresses and counts are OCaml ints (a word address is under 2^24);
    the machine's 32-bit words are int32. *)
 
-external send_byte : int -> unit = "ae350_link_send"
-external recv_byte : int -> int = "ae350_link_recv"
-external select : int -> unit = "ae350_link_ctl"
-external uart_put : int -> unit = "ae350_uart_put"
+open Link_io
 
 exception Timeout
 
@@ -35,13 +32,6 @@ let read_bytes n mega =
   for i = 0 to n - 1 do Bytes.set b i (Char.chr (recv mega)) done;
   b
 
-(* Drop whatever is waiting. *)
-let drain () = while recv_byte 0 >= 0 do () done
-
-(* After a timeout: give the machine time to drop a partial packet. *)
-let resync () =
-  for _ = 1 to 500 do drain (); ignore (recv_byte 1) done
-
 (* A query with a four-byte reply; queries change nothing, so ask again after a
    resync. *)
 let query cmd address data =
@@ -54,5 +44,31 @@ let query cmd address data =
   in
   go 3
 
-let peek address = query 'M' address 0l
-let poke address w = packet 'D' address w
+(* A block of words: a read-only query, asked again after a resync. *)
+let peek_block address count =
+  let rec go n =
+    drain ();
+    packet 'B' address (Int32.of_int count);
+    match read_bytes (4 * count) 300 with
+    | b -> Array.init count (fun k -> be32 b (4 * k))
+    | exception Timeout when n > 1 -> resync (); go (n - 1)
+  in
+  go 3
+
+(* The words a host call has read or written, valid while the core is stopped: reads fetch a
+   chunk at a time, and writes go straight to the board and update the cache. Forget it before
+   the core runs again. *)
+let chunk = 64
+let cache : (int, int32) Hashtbl.t = Hashtbl.create 1024
+let forget () = Hashtbl.reset cache
+
+let peek address =
+  match Hashtbl.find_opt cache address with
+  | Some w -> w
+  | None ->
+    let first = address - (address mod chunk) in
+    let words = peek_block first chunk in
+    Array.iteri (fun k w -> if not (Hashtbl.mem cache (first + k)) then Hashtbl.add cache (first + k) w) words;
+    Hashtbl.find cache address
+
+let poke address w = packet 'D' address w; Hashtbl.replace cache address w
