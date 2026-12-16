@@ -203,3 +203,32 @@ let create ?(layout = Layout.bram) (exe : Bytecode_exe.t) =
   ; exe
   }
 ;;
+
+(* The effect instructions the core hands to the host (PERFORM with no handler,
+   and so on), as (pc, "@NAME"), for a program that answers the host calls itself. *)
+let effect_sites t =
+  let code = t.code in
+  let rec walk pc acc =
+    if pc >= Array.length code
+    then List.rev acc
+    else (
+      let op = Option.value_exn (Opcode.of_int code.(pc)) in
+      let length =
+        match Opcode.shape op with
+        | Primitive -> 2
+        | Uint_Primitive -> 3
+        | Switch ->
+          let n = code.(pc + 1) in
+          2 + (n land 0xFFFF) + (n lsr 16)
+        | Closurerec -> 3 + code.(pc + 1)
+        | _ -> 1 + Option.value_exn (Opcode.operand_words op)
+      in
+      let acc =
+        match op with
+        | PERFORM | RESUME | RESUMETERM | REPERFORMTERM -> (pc, "@" ^ Opcode.to_string op) :: acc
+        | _ -> acc
+      in
+      walk (pc + length) acc)
+  in
+  walk 0 []
+;;

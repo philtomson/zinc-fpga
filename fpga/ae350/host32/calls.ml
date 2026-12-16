@@ -638,10 +638,91 @@ let format_exception ~globals exn =
     name constructor ^ "(" ^ String.concat ", " args ^ ")"
   end
 
+(* Named values (caml_register_named_value): a list of (name, value) pairs in word 1. *)
+let named_value name =
+  let rec find l =
+    if is_int l then None
+    else begin
+      let pair = field l 0 in
+      if String.equal (string_value (field pair 0)) name then Some (field pair 1)
+      else find (field l 1)
+    end in
+  find (peek 1)
+
+let named_exception name =
+  match named_value name with
+  | Some v -> v
+  | None -> failwith ("named value " ^ name ^ " isn't registered")
+
+(* Fibers (isa/layout.ml, the DDR layout): a stack's record, its handle, and taking a
+   continuation's stack. *)
+let fiber_slots = 64
+let fiber_words = 4096
+let stack_words = (256 * 1024) + (64 * 4096)
+let record_words = 8
+let stack_top = (1 lsl 24) - record_words
+let fiber_base = stack_top - stack_words
+let fiber_record k = fiber_base + ((k + 1) * fiber_words) - record_words
+let null_stack = 1l
+let record_handle_value = 0 and record_handle_exn = 1 and record_handle_effect = 2
+let record_parent = 3 and record_sp = 4 and record_live = 5
+
+let unhandled_effect c eff = alloc c ~tag:0 [ named_exception "Effect.Unhandled"; eff ]
+
+let continuation_use cont =
+  let v = field cont 0 in
+  set_field cont 0 null_stack;
+  v
+
+(* The effect instructions the core hands to the host: PERFORM with no handler,
+   RESUME of a used continuation, REPERFORMTERM of an unhandled effect. *)
+let effect_op c name ~accu ~sp =
+  match name with
+  | "@PERFORM" -> Raise (unhandled_effect c accu)
+  | "@RESUME" | "@RESUMETERM" -> Raise (named_exception "Effect.Continuation_already_resumed")
+  | "@REPERFORMTERM" ->
+    let exn = unhandled_effect c accu in
+    let cont = peek sp in
+    let stack = continuation_use cont in
+    if Int32.equal stack null_stack
+    then Raise (named_exception "Effect.Continuation_already_resumed")
+    else (poke sp exn; Return stack)
+  | _ -> raise (Unsupported name)
+
+let alloc_stack c (arg : int -> int32) =
+  let rec free k =
+    if k >= fiber_slots then None
+    else if Int32.equal (peek (fiber_record k + record_live)) 0l then Some (fiber_record k)
+    else free (k + 1) in
+  match free 0 with
+  | None -> Raise (predefined c 0)   (* Out_of_memory *)
+  | Some r ->
+    poke (r + record_handle_value) (arg 0);
+    poke (r + record_handle_exn) (arg 1);
+    poke (r + record_handle_effect) (arg 2);
+    poke (r + record_parent) null_stack;
+    (* An empty stack holds just the trap offset that RESUME restores. *)
+    poke (r - 1) (val_int 1);
+    poke (r + record_sp) (Int32.of_int (r - 1));
+    poke (r + record_live) 1l;
+    Return (Int32.add (pointer ~word:r) 1l)
+
 let run c name (args : int32 array) =
   let arg n = args.(n) in
   let iarg n = int_of (arg n) in
   match name with
+  | "caml_alloc_stack" -> alloc_stack c arg
+  | "caml_continuation_use_noexc" -> Return (continuation_use (arg 0))
+  | "caml_continuation_use_and_update_handler_noexc" ->
+    let stack = continuation_use (arg 0) in
+    if not (Int32.equal stack null_stack) then begin
+      let r = word_of (field (arg 0) 1) in
+      poke (r + record_handle_value) (arg 1);
+      poke (r + record_handle_exn) (arg 2);
+      poke (r + record_handle_effect) (arg 3)
+    end;
+    Return stack
+  | "caml_get_continuation_callstack" -> Return (atom 0)
   | "caml_register_named_value" ->
     let pair = alloc c ~tag:0 [ arg 0; arg 1 ] in
     let cell = alloc c ~tag:0 [ pair; peek 1 ] in

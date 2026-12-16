@@ -61,7 +61,7 @@ let run ~packets ~prims =
       tick t_args;
       incr calls;
       if !Link_io.trace then say (Printf.sprintf "[%d] %s\n" !calls name);
-      match Calls.run c name args with
+      match (if name.[0] = '@' then Calls.effect_op c name ~accu ~sp else Calls.run c name args) with
       | Calls.Return v -> (let t0 = !lap in tick t_run; let d = (!lap - t0) land 0x7FFFFFFF in let (n, t) = try Hashtbl.find per name with Not_found -> (0, 0) in Hashtbl.replace per name (n + 1, t + d)); packet 'R' 5 (Int32.of_int c.heap); packet 'K' 0 v; packet 'A' 0 0l; tick t_reply; loop ()
       | Calls.Raise v -> tick t_run; packet 'R' 5 (Int32.of_int c.heap); packet 'K' 1 v; packet 'A' 0 0l; tick t_reply; loop ()
       | Calls.Exit code -> (code, s)

@@ -34,7 +34,7 @@ let () =
       | Some C_CALLN -> image.Image.code.(pc + 1)
       | _ -> failwith "not a C_CALL"
     in
-    let prims = List.map (fun (pc, name) -> pc, nargs pc, name) image.Image.primitive_at in
+    let prims = List.map (fun (pc, name) -> pc, nargs pc, name) image.Image.primitive_at @ List.map (fun (pc, name) -> pc, 0, name) (Image.effect_sites image) in
     Runner.run ~packets:(Buffer.contents buffer) ~prims;
     flush stdout;
     0)

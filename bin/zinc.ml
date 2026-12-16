@@ -387,7 +387,8 @@ let image byte out =
   in
   Stdio.Out_channel.write_lines
     (out ^ ".prims")
-    (List.map image.primitive_at ~f:(fun (pc, name) -> Printf.sprintf "%d %d %s" pc (nargs pc) name));
+    (List.map image.primitive_at ~f:(fun (pc, name) -> Printf.sprintf "%d %d %s" pc (nargs pc) name)
+     @ List.map (Image.effect_sites image) ~f:(fun (pc, name) -> Printf.sprintf "%d 0 %s" pc name));
   Stdio.printf "%d bytes: %d code words, %d data words\n"
     (Buffer.length buffer) (Array.length image.code) (List.length image.data)
 ;;
