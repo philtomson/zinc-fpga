@@ -35,8 +35,11 @@ while sent < len(msg):
 termios.tcdrain(fd)
 print("\nsent %d bytes in %.1f s" % (len(msg), time.time() - t0), file=sys.stderr)
 
-# SEND (with \\n and \\x04 escapes) is typed at the program once SEND_AFTER has appeared.
+# SEND (with \\n and \\x04 escapes) is typed at the program a line at a time: the first once
+# SEND_AFTER has appeared, each next one when the output ends with SEND_AFTER again (the
+# console's receive FIFO is 16 bytes, so a busy program loses what is typed ahead).
 send = os.environ.get("SEND", "").encode().decode("unicode_escape").encode("latin-1")
+lines = send.splitlines(keepends=True) if send else []
 send_after = os.environ.get("SEND_AFTER", "").encode()
 buf = b""
 last = time.time()
@@ -45,10 +48,11 @@ while time.time() - last < quiet:
         d = os.read(fd, 4096)
         buf += d
         last = time.time()
-        if send and send_after in buf:
-            for i in range(0, len(send), 4):
-                os.write(fd, send[i:i + 4]); time.sleep(0.02)
-            send = b""
+        if lines and buf.endswith(send_after):
+            line = lines.pop(0)
+            time.sleep(0.3)
+            for i in range(0, len(line), 4):
+                os.write(fd, line[i:i + 4]); time.sleep(0.02)
         sys.stdout.write(d.decode("latin-1")); sys.stdout.flush()
         if b"[exit" in buf and buf.rstrip().endswith(b"]"):
             break

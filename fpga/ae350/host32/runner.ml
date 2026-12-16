@@ -10,7 +10,7 @@ let unit_value = Int32.logor (Int32.shift_left 0l 1) 1l
 let say s = Calls.write_out s
 let hex w = Printf.sprintf "%08lx" w
 
-let run ?(exe = { Calls.symb = ""; crcs = ""; prims = [||]; code_words = 0 }) ~packets ~prims () =
+let run ?(blob_len = 0) ?(exe = { Calls.symb = ""; crcs = ""; prims = [||]; code_words = 0 }) ~packets ~prims () =
   Calls.exe := exe;
   select 1;
   resync ();
@@ -27,6 +27,11 @@ let run ?(exe = { Calls.symb = ""; crcs = ""; prims = [||]; code_words = 0 }) ~p
       send_from (pos + n)
     end
   in
+  (* The packets are in the blob when there is one: sent from there, in place. *)
+  if blob_len > 0 then begin
+    let rec go pos = if pos < blob_len then (let n = min 4096 (blob_len - pos) in blob_send pos n; go (pos + n)) in
+    go 0
+  end else
   send_from 0;
   let table = Hashtbl.create 256 in
   List.iter (fun (pc, nargs, name) -> Hashtbl.replace table pc (nargs, name)) prims;

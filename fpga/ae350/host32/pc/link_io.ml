@@ -62,6 +62,7 @@ let map_path p =
 let files : (int, in_channel) Hashtbl.t = Hashtbl.create 16
 let next_fd = ref 3
 let fs_open path =
+  if Sys.getenv_opt "HOST32_FILES" <> None then prerr_endline ("[open] " ^ path);
   match open_in_bin (map_path path) with
   | ic -> let fd = !next_fd in incr next_fd; Hashtbl.replace files fd ic; fd
   | exception Sys_error _ -> -1
@@ -78,3 +79,5 @@ let fs_is_dir p = try Sys.is_directory (map_path p) with Sys_error _ -> false
 let fs_read_dir p = try Array.to_list (Sys.readdir (map_path p)) with Sys_error _ -> []
 
 let getenv name = Sys.getenv_opt name
+
+let blob_send (_ : int) (_ : int) = failwith "no blob on the PC"

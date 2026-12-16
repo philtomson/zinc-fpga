@@ -3,7 +3,9 @@
  * image by build-image.sh when it uses them (gen_prims.py adds them to the
  * runtime's primitive table). */
 #include <stdint.h>
+#include <string.h>
 #include <caml/mlvalues.h>
+#include <caml/alloc.h>
 
 #define LINK_DATA (*(volatile uint32_t *)0xE8002000u)   /* write: send; read: bit 8 valid, 7:0 byte */
 #define LINK_CTL  (*(volatile uint32_t *)0xE8002004u)   /* read: bit 0 sending; write: 1 selects the link */
@@ -60,6 +62,29 @@ value ae350_link_recv_into(value buf, value n, value mega)
         p[got++] = (uint8_t)v;
     }
     return Val_long(got);
+}
+
+/* The blob: data linked into the program (build-toplevel.sh): the machine's load packets
+ * and the files, read in place. */
+/* Weak: programs built without a blob link too. */
+const uint8_t blob_data[1] __attribute__((weak)) = { 0 };
+
+value ae350_blob_send(value off, value n)
+{
+    const uint8_t *p = blob_data + Long_val(off);
+    for (long k = 0, len = Long_val(n); k < len; k++) {
+        while (LINK_CTL & 1) ;
+        LINK_DATA = p[k];
+    }
+    return Val_unit;
+}
+
+value ae350_blob_string(value off, value n)
+{
+    long len = Long_val(n);
+    value s = caml_alloc_string(len);
+    memcpy(Bytes_val(s), blob_data + Long_val(off), len);
+    return s;
 }
 
 value ae350_link_ctl(value v) { LINK_CTL = (uint32_t)Long_val(v); return Val_unit; }

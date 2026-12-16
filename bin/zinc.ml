@@ -389,6 +389,13 @@ let image byte out =
     (out ^ ".prims")
     (List.map image.primitive_at ~f:(fun (pc, name) -> Printf.sprintf "%d %d %s" pc (nargs pc) name)
      @ List.map (Image.effect_sites image) ~f:(fun (pc, name) -> Printf.sprintf "%d 0 %s" pc name));
+  (* What a program that answers calls on the toplevel's behalf also needs: the primitive
+     names, in the executable's order, and the marshalled SYMB and CRCS sections. *)
+  Stdio.Out_channel.write_lines (out ^ ".primnames") (Array.to_list image.primitives);
+  List.iter [ "SYMB"; "CRCS" ] ~f:(fun name ->
+    Stdio.Out_channel.write_all
+      (out ^ "." ^ name)
+      ~data:(Option.value (List.Assoc.find image.exe.sections name ~equal:String.equal) ~default:""));
   Stdio.printf "%d bytes: %d code words, %d data words\n"
     (Buffer.length buffer) (Array.length image.code) (List.length image.data)
 ;;
