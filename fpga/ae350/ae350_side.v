@@ -1,6 +1,7 @@
 // The GW5AST's hard RISC-V (the AE350) beside the ZINC machine, in the
 // tang_ddr_ae350 design: its PLL, reset, boot ROM and a small slave on its
-// fabric window (a counter at 0xE800_0000, 4 KB of RAM at 0xE800_1000).
+// fabric window (a counter at 0xE800_0000, 4 KB of RAM at 0xE800_1000, and at
+// 0xE800_2000 a byte link to the machine's serial protocol, ae350_link.v).
 // Its data memory (0x0000_0000-0x7FFF_FFFF) is the DDR3, through ddr3_share.v
 // (a 128 MiB window of it, which wraps); it doesn't yet reach the machine. Adapted from the Tang Console
 // demo in c_parser_hotwright (see ae350_axil.v).
@@ -11,6 +12,7 @@ module ae350_side #(
     input  wire uart_rx,
     input  wire zinc_tx,
     output wire uart_tx,
+    output wire zinc_rx,                  // the machine's receiver: the pin, or the link
     // the core's data-memory port (DDR_H*), in the DDR3 controller's clock domain
     input  wire        ddr_clk,
     output wire [31:0] ddr_haddr,
@@ -51,15 +53,41 @@ module ae350_side #(
         .ddr_hprot(), .ddr_hwrite(ddr_hwrite), .ddr_hsize(ddr_hsize), .ddr_hwdata(ddr_hwdata),
         .ddr_hrdata(ddr_hrdata), .ddr_hready(ddr_hready), .ddr_hresp(ddr_hresp));
 
+    // The byte link (ae350_link.v), registers at 0xE800_2000:
+    //   +0  write: send a byte to the machine (when STATUS.0 is clear)
+    //       read:  bit 8 set and the oldest received byte in 7:0, which it
+    //              removes; 0 if none has arrived
+    //   +4  read:  bit 0 sending, bit 1 a byte waiting, bit 2 overrun (a byte
+    //              was dropped), bit 8 the link is selected
+    //       write: bit 0 selects the link (the machine then hears the link
+    //              and not the pin, and the pin carries only the AE350's
+    //              UART), bit 1 clears the overrun
+    wire       link_txd, link_busy, link_valid, link_overrun;
+    wire [7:0] link_data;
+    reg        link_send = 0, link_pop = 0, link_clr = 0, link_mode = 0;
+    reg  [7:0] link_byte = 0;
+    ae350_link link (.clk(ae_clk), .rxd(zinc_tx), .txd(link_txd),
+        .tx_send(link_send), .tx_data(link_byte), .tx_busy(link_busy),
+        .rx_valid(link_valid), .rx_data(link_data), .rx_pop(link_pop),
+        .rx_overrun(link_overrun), .rx_overrun_clear(link_clr));
+    // into the machine's clock domain
+    reg [2:0] rx_s = 3'b111, mode_s = 3'b0;
+    always @(posedge clk) begin
+        rx_s   <= {rx_s[1:0], mode_s[2] ? link_txd : uart_rx};
+        mode_s <= {mode_s[1:0], link_mode};
+    end
+    assign zinc_rx = rx_s[2];
+
     reg  [7:0]  ram0 [0:1023], ram1 [0:1023], ram2 [0:1023], ram3 [0:1023];
     reg  [31:0] ram_q;
-    reg         rd_ram;
+    reg         rd_ram, rd_link, rd_reg;
     // the slave: bit 12 of the address picks the RAM (0xE800_1xxx) or the counter.
     // AW and W are taken together, then B; AR then R.
     // The RAM is four byte-wide arrays, written and read from separate processes,
     // so it maps to simple dual-port block RAM (the GW5AST's single-port BSRAM has
     // no read-before-write mode, which a shared read/write process infers).
-    wire w_ram = awaddr[12], r_ram = araddr[12];
+    wire w_link = awaddr[13], r_link = araddr[13];
+    wire w_ram = awaddr[12] && !w_link, r_ram = araddr[12] && !r_link;
     wire w_go  = awvalid && wvalid && !awready && !bvalid;
     wire r_go  = arvalid && !arready && !rvalid;
     always @(posedge ae_clk) if (w_go && w_ram) begin
@@ -74,16 +102,26 @@ module ae350_side #(
     reg r_wait = 0;
     always @(posedge ae_clk) begin
         awready <= 0; wready <= 0; arready <= 0;
+        link_send <= 0; link_pop <= 0; link_clr <= 0;
         if (w_go) begin
             awready <= 1; wready <= 1;
-            if (!w_ram) begin
+            if (w_link) begin
+                if (!awaddr[2]) begin link_byte <= wdata[7:0]; link_send <= 1; end
+                else begin if (wstrb[0]) link_mode <= wdata[0]; link_clr <= wdata[1]; end
+            end else if (!w_ram) begin
                 if (wstrb[0]) cnt[7:0]   <= wdata[7:0];   if (wstrb[1]) cnt[15:8]  <= wdata[15:8];
                 if (wstrb[2]) cnt[23:16] <= wdata[23:16]; if (wstrb[3]) cnt[31:24] <= wdata[31:24];
             end
             bvalid <= 1;
         end else if (bvalid && bready) bvalid <= 0;
-        if (r_go && !r_wait) begin arready <= 1; rd_ram <= r_ram; r_wait <= 1; end
-        else if (r_wait) begin rdata <= rd_ram ? ram_q : cnt; rvalid <= 1; r_wait <= 0; end
+        if (r_go && !r_wait) begin arready <= 1; rd_ram <= r_ram; rd_link <= r_link; rd_reg <= araddr[2]; r_wait <= 1; end
+        else if (r_wait) begin
+            rdata <= rd_link ? (rd_reg ? {23'b0, link_mode, 5'b0, link_overrun, link_valid, link_busy}
+                                       : {23'b0, link_valid, link_valid ? link_data : 8'b0})
+                   : rd_ram ? ram_q : cnt;
+            if (rd_link && !rd_reg && link_valid) link_pop <= 1;
+            rvalid <= 1; r_wait <= 0;
+        end
         else if (rvalid && rready) rvalid <= 0;
     end
 
@@ -100,5 +138,5 @@ module ae350_side #(
         tx_high <= tx_s[2] ? (&tx_high ? tx_high : tx_high + 1'b1) : 16'd0;
         if (&tx_high) armed <= 1'b1;
     end
-    assign uart_tx = zinc_tx & (cpu_txd | ~armed);
+    assign uart_tx = (zinc_tx | link_mode) & (cpu_txd | ~armed);
 endmodule

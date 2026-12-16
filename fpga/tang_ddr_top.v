@@ -73,6 +73,7 @@ module top (
     wire        cmd_ready, wr_data_rdy, rd_data_valid;
     wire [255:0] rd_data;
     wire        calib_raw;
+    wire        zinc_rx;     // the machine's receiver: the serial pin, or the AE350's link
 
 `ifdef ZINC_AE350
     // The OCaml machine and the AE350 share the DDR3 port (fpga/ae350/ddr3_share.v):
@@ -84,7 +85,7 @@ module top (
     wire        wr_data_en_unused;
     zinc_tang_ddr zinc (
         .clk(clk),
-        .uart_rx(uart_rx),
+        .uart_rx(zinc_rx),
         .uart_tx(zinc_tx),
         .led(led),
         .pmod_seg(seg),
@@ -161,7 +162,7 @@ module top (
     assign pmod_sel = sel;
 `ifdef ZINC_AE350
     // The hard RISC-V, which shares the serial pin (fpga/ae350).
-    ae350_side side (.clk(clk), .uart_rx(uart_rx),
+    ae350_side side (.clk(clk), .uart_rx(uart_rx), .zinc_rx(zinc_rx),
                      .zinc_tx(zinc_tx), .uart_tx(uart_tx),
                      .ddr_clk(clk_x1), .ddr_haddr(dh_addr), .ddr_htrans(dh_trans),
                      .ddr_hwrite(dh_write), .ddr_hsize(dh_size), .ddr_hwdata(dh_wdata),
