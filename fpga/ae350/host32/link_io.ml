@@ -18,3 +18,15 @@ let drain () = while recv_byte 0 >= 0 do () done
 (* After a timeout: give the machine time to drop a partial packet. *)
 let resync () =
   for _ = 1 to 500 do drain (); ignore (recv_byte 1) done
+
+(* Files, read-only. The AE350 has none yet; host32/pc/link_io.ml serves a directory of the PC. *)
+let fs_open (_ : string) = -1                 (* a descriptor (3 or more), or -1 if there is no such file *)
+let fs_read (_ : int) (_ : int) = ""          (* up to this many bytes; "" at the end *)
+let fs_seek (_ : int) (_ : int) = ()
+let fs_size (_ : int) = 0
+let fs_close (_ : int) = ()
+let fs_exists (_ : string) = false
+let fs_is_dir (_ : string) = false
+let fs_read_dir (_ : string) : string list = []
+
+let getenv (_ : string) : string option = None

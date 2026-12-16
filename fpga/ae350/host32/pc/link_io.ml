@@ -45,3 +45,36 @@ let recv_into b n mega =
 let mcycle () = 0
 
 let send_buf b n = Buffer.add_subbytes out b 0 n
+
+(* Files, read-only, from the PC. ZINC_PATH_MAP=FROM=TO rewrites paths starting with FROM. *)
+let map_path p =
+  match Sys.getenv_opt "ZINC_PATH_MAP" with
+  | None -> p
+  | Some m ->
+    (match String.index_opt m '=' with
+     | None -> p
+     | Some i ->
+       let from = String.sub m 0 i and into = String.sub m (i + 1) (String.length m - i - 1) in
+       let lf = String.length from in
+       if String.length p >= lf && String.sub p 0 lf = from then into ^ String.sub p lf (String.length p - lf)
+       else p)
+
+let files : (int, in_channel) Hashtbl.t = Hashtbl.create 16
+let next_fd = ref 3
+let fs_open path =
+  match open_in_bin (map_path path) with
+  | ic -> let fd = !next_fd in incr next_fd; Hashtbl.replace files fd ic; fd
+  | exception Sys_error _ -> -1
+let fs_read fd len =
+  let ic = Hashtbl.find files fd in
+  let b = Bytes.create len in
+  let n = input ic b 0 len in
+  Bytes.sub_string b 0 n
+let fs_seek fd pos = seek_in (Hashtbl.find files fd) pos
+let fs_size fd = in_channel_length (Hashtbl.find files fd)
+let fs_close fd = (match Hashtbl.find_opt files fd with Some ic -> close_in ic | None -> ()); Hashtbl.remove files fd
+let fs_exists p = Sys.file_exists (map_path p)
+let fs_is_dir p = try Sys.is_directory (map_path p) with Sys_error _ -> false
+let fs_read_dir p = try Array.to_list (Sys.readdir (map_path p)) with Sys_error _ -> []
+
+let getenv name = Sys.getenv_opt name

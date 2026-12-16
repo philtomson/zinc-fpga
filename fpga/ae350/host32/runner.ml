@@ -6,10 +6,12 @@
 open Link_io
 open Link
 
+let unit_value = Int32.logor (Int32.shift_left 0l 1) 1l
 let say s = Calls.write_out s
 let hex w = Printf.sprintf "%08lx" w
 
-let run ~packets ~prims =
+let run ?(exe = { Calls.symb = ""; crcs = ""; prims = [||]; code_words = 0 }) ~packets ~prims () =
+  Calls.exe := exe;
   select 1;
   resync ();
   (match query 'P' 0 0l with
@@ -28,6 +30,7 @@ let run ~packets ~prims =
   send_from 0;
   let table = Hashtbl.create 256 in
   List.iter (fun (pc, nargs, name) -> Hashtbl.replace table pc (nargs, name)) prims;
+  let add_sites () = List.iter (fun (pc, n, name) -> Hashtbl.replace table pc (n, name)) !Calls.new_sites; Calls.new_sites := [] in
   let calls = ref 0 in
   (* Where the time goes, in mega-ticks of mcycle/2: waiting for the machine, fetching
      arguments, running the primitive, replying. *)
@@ -62,8 +65,9 @@ let run ~packets ~prims =
       incr calls;
       if !Link_io.trace then say (Printf.sprintf "[%d] %s\n" !calls name);
       match (if name.[0] = '@' then Calls.effect_op c name ~accu ~sp else Calls.run c name args) with
-      | Calls.Return v -> (let t0 = !lap in tick t_run; let d = (!lap - t0) land 0x7FFFFFFF in let (n, t) = try Hashtbl.find per name with Not_found -> (0, 0) in Hashtbl.replace per name (n + 1, t + d)); packet 'R' 5 (Int32.of_int c.heap); packet 'K' 0 v; packet 'A' 0 0l; tick t_reply; loop ()
-      | Calls.Raise v -> tick t_run; packet 'R' 5 (Int32.of_int c.heap); packet 'K' 1 v; packet 'A' 0 0l; tick t_reply; loop ()
+      | Calls.Return v -> Calls.flush_code (); add_sites (); (let t0 = !lap in tick t_run; let d = (!lap - t0) land 0x7FFFFFFF in let (n, t) = try Hashtbl.find per name with Not_found -> (0, 0) in Hashtbl.replace per name (n + 1, t + d)); packet 'R' 5 (Int32.of_int c.heap); packet 'K' 0 v; packet 'A' 0 0l; tick t_reply; loop ()
+      | Calls.Raise v -> Calls.flush_code (); add_sites (); tick t_run; packet 'R' 5 (Int32.of_int c.heap); packet 'K' 1 v; packet 'A' 0 0l; tick t_reply; loop ()
+      | Calls.Set_globals g -> Calls.flush_code (); packet 'K' 3 g; packet 'R' 5 (Int32.of_int c.heap); packet 'K' 0 unit_value; packet 'A' 0 0l; tick t_reply; loop ()
       | Calls.Exit code -> (code, s)
       | exception Calls.Need words ->
         packet 'K' 2 (Int32.of_int (max words (2 * reserved))); packet 'A' 0 0l; loop ()

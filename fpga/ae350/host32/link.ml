@@ -131,3 +131,12 @@ let poke address w =
   pending := (address, w) :: !pending;
   incr pending_count;
   if !pending_count >= 512 then flush ()
+
+(* Bulk-write code words (the core's code memory) at a word address. *)
+let bulk_code base (words : int32 array) =
+  flush ();
+  let n = Array.length words in
+  raw_packet 'Y' base (Int32.of_int n);
+  let b = Bytes.create (4 * n) in
+  Array.iteri (fun k w -> Bytes.set_int32_be b (4 * k) w) words;
+  send_buf b (4 * n)

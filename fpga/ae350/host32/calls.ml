@@ -123,6 +123,7 @@ type result =
   | Return of int32
   | Raise of int32  (* an exception value *)
   | Exit of int
+  | Set_globals of int32  (* caml_realloc_global: point the core at this block, then return () *)
 
 exception Unsupported of string
 
@@ -707,71 +708,308 @@ let alloc_stack c (arg : int -> int32) =
     poke (r + record_live) 1l;
     Return (Int32.add (pointer ~word:r) 1l)
 
-(* Standard input, from the console: read a line at a time (echoed, with backspace),
-   Ctrl-D ends the input. There is no file system, so no other input channel. *)
-let stdin_buf = ref "" and stdin_pos = ref 0 and stdin_eof = ref false
-let stdin_available () = String.length !stdin_buf - !stdin_pos
+(* Input channels: a buffer per descriptor. Descriptor 0 is the console, read a line at a time
+   (echoed, with backspace; Ctrl-D ends the input); files come from Link_io's file system. *)
+type input = { mutable buf : string; mutable pos : int; mutable offset : int; mutable eof : bool }
+let inputs : (int, input) Hashtbl.t = Hashtbl.create 8
+let input_state fd =
+  match Hashtbl.find_opt inputs fd with
+  | Some st -> st
+  | None -> let st = { buf = ""; pos = 0; offset = 0; eof = false } in Hashtbl.replace inputs fd st; st
+let available st = String.length st.buf - st.pos
 
-let fill_line () =
-  if not !stdin_eof then begin
-    let line = Buffer.create 80 in
-    let rec go () =
-      match uart_get () with
-      | 4 -> stdin_eof := true
-      | 13 | 10 -> uart_put 13; uart_put 10; Buffer.add_char line '\n'
-      | 8 | 127 ->
-        if Buffer.length line > 0 then begin
-          Buffer.truncate line (Buffer.length line - 1);
-          uart_put 8; uart_put 32; uart_put 8
-        end;
-        go ()
-      | b -> uart_put b; Buffer.add_char line (Char.chr b); go ()
-    in
-    go ();
-    let rest = String.sub !stdin_buf !stdin_pos (stdin_available ()) in
-    stdin_buf := rest ^ Buffer.contents line;
-    stdin_pos := 0
+let console_line st =
+  let line = Buffer.create 80 in
+  let rec go () =
+    match uart_get () with
+    | 4 -> st.eof <- true
+    | 13 | 10 -> uart_put 13; uart_put 10; Buffer.add_char line '\n'
+    | 8 | 127 ->
+      if Buffer.length line > 0 then begin
+        Buffer.truncate line (Buffer.length line - 1);
+        uart_put 8; uart_put 32; uart_put 8
+      end;
+      go ()
+    | b -> uart_put b; Buffer.add_char line (Char.chr b); go ()
+  in
+  go ();
+  Buffer.contents line
+
+(* Read more into the buffer: how many bytes arrived (0 at the end). *)
+let fill fd st =
+  if st.eof then 0
+  else begin
+    let more = if fd = 0 then console_line st else fs_read fd 65536 in
+    if fd <> 0 && more = "" then st.eof <- true;
+    st.buf <- String.sub st.buf st.pos (available st) ^ more;
+    st.pos <- 0;
+    st.offset <- st.offset + String.length more;
+    String.length more
   end
+
+let rec ensure fd st n = if available st < n && fill fd st > 0 then ensure fd st n
 
 let chan_fd v = int_of (field v 1)
 let bad_descriptor c = Raise (sys_error c "Bad file descriptor")
+
+(* Weak arrays and ephemerons: [link; data; key 0; key 1; ...], an empty slot holds [ephe_none]. *)
+let ephe_none = atom 251
+let ephe_first_key = 2
+let ephe_get c e i =
+  let v = field e i in
+  if Int32.equal v ephe_none then none else alloc c ~tag:0 [ v ]
+
+(* Method lookup by binary search in an object's method table (caml_get_public_method). *)
+let public_method obj tag =
+  let meths = field obj 0 in
+  let li = ref 3 and hi = ref (Int32.to_int (field meths 0)) in
+  while !li < !hi do
+    let mi = ((!li + !hi) lsr 1) lor 1 in
+    if Int32.compare tag (field meths mi) < 0 then hi := mi - 2 else li := mi
+  done;
+  field meths (!li - 1)
+
+(* ---- The toplevel's view of itself ---- *)
+
+(* The program's own tables, set by the runner: the SYMB and CRCS sections (marshalled), the
+   primitive names, and how many code words the image has. *)
+type exe = { symb : string; crcs : string; prims : string array; code_words : int }
+let exe = ref { symb = ""; crcs = ""; prims = [||]; code_words = 0 }
+let code_top = ref (-1)
+let new_sites : (int * int * string) list ref = ref []   (* C call sites of code just compiled *)
+let pending_code : (int * int32 array) list ref = ref []
+let flush_code () =
+  List.iter (fun (base, words) -> bulk_code base words) (List.rev !pending_code);
+  pending_code := []
+
+exception Intern_error of string
+
+(* Unmarshalling (runtime/intern.c) into the heap: input_value, for .cmi files and the
+   program's symbol tables. The data may come from a 64-bit runtime; integers that don't fit
+   in 31 bits are an error, as on a real 32-bit runtime. *)
+let next_oid = ref (1 lsl 28)
+
+let intern_header s ~pos =
+  if String.length s - pos < 20 then raise (Intern_error "input_value: truncated object");
+  let magic = String.get_int32_be s pos in
+  if Int32.equal magic 0x8495A6BEl then
+    (20, Int32.to_int (String.get_int32_be s (pos + 4)), Int32.to_int (String.get_int32_be s (pos + 8)))
+  else if Int32.equal magic 0x8495A6BFl then begin
+    if String.length s - pos < 32 then raise (Intern_error "input_value: truncated object");
+    (32, Int64.to_int (String.get_int64_be s (pos + 8)), Int64.to_int (String.get_int64_be s (pos + 16)))
+  end
+  else if Int32.equal magic 0x8495A6BDl then raise (Intern_error "input_value: compressed object, cannot decompress")
+  else raise (Intern_error "input_value: bad object")
+
+let intern_value c s ~pos ~num_objects =
+  let table = Array.make (max num_objects 1) 0l in
+  let count = ref 0 in
+  let p = ref pos in
+  let byte () = let b = Char.code s.[!p] in incr p; b in
+  let u2 () = let a = byte () in let b = byte () in (a lsl 8) lor b in
+  let u4 () = let v = String.get_int32_be s !p in p := !p + 4; v in
+  let u8 () = let v = String.get_int64_be s !p in p := !p + 8; v in
+  let remember v = table.(!count) <- v; incr count; v in
+  let too_big () = raise (Intern_error "input_value: integer too large") in
+  let int32_val n =
+    if Int32.compare n (-0x40000000l) < 0 || Int32.compare n 0x3FFFFFFFl > 0 then too_big () else val_int (Int32.to_int n) in
+  let int64_val n =
+    if Int64.compare n (-0x40000000L) < 0 || Int64.compare n 0x3FFFFFFFL > 0 then too_big () else val_int (Int64.to_int n) in
+  let str len = let v = string c (String.sub s !p len) in p := !p + len; remember v in
+  let double_words ~little =
+    let b = Array.init 8 (fun _ -> byte ()) in
+    let b = if little then b else Array.init 8 (fun k -> b.(7 - k)) in
+    let word k =
+      Int32.(logor (of_int b.(k)) (logor (shift_left (of_int b.(k + 1)) 8)
+        (logor (shift_left (of_int b.(k + 2)) 16) (shift_left (of_int b.(k + 3)) 24)))) in
+    word 0, word 4 in
+  let double ~little =
+    let lo, hi = double_words ~little in
+    remember (alloc c ~tag:double_tag [ lo; hi ]) in
+  let double_array n ~little =
+    if n = 0 then atom 0
+    else begin
+      let words = List.concat (List.init n (fun _ -> let lo, hi = double_words ~little in [ lo; hi ])) in
+      remember (alloc c ~tag:254 words)
+    end in
+  let custom ~with_len =
+    let start = !p in
+    while s.[!p] <> '\000' do incr p done;
+    let name = String.sub s start (!p - start) in
+    incr p;
+    if with_len then p := !p + 12;
+    match name with
+    | "_j" ->
+      let x = u8 () in
+      remember (alloc c ~tag:custom_tag [ custom_int64; Int64.to_int32 x; Int64.to_int32 (Int64.shift_right_logical x 32) ])
+    | "_i" -> remember (alloc c ~tag:custom_tag [ custom_int32; u4 () ])
+    | "_n" ->
+      (match byte () with
+       | 1 -> remember (alloc c ~tag:custom_tag [ custom_nativeint; u4 () ])
+       | _ -> raise (Intern_error "input_value: nativeint too large"))
+    | name -> raise (Intern_error ("input_value: unknown custom block " ^ name)) in
+  let rec read () =
+    let code = byte () in
+    if code >= 0x80 then block (code land 0xF) ((code lsr 4) land 0x7)
+    else if code >= 0x40 then val_int (code land 0x3F)
+    else if code >= 0x20 then str (code land 0x1F)
+    else
+      match code with
+      | 0x00 -> let b = byte () in val_int (if b >= 128 then b - 256 else b)
+      | 0x01 -> let v = u2 () in val_int (if v >= 32768 then v - 65536 else v)
+      | 0x02 -> int32_val (u4 ())
+      | 0x03 -> int64_val (u8 ())
+      | 0x04 -> table.(!count - byte ())
+      | 0x05 -> table.(!count - u2 ())
+      | 0x06 -> table.(!count - Int32.to_int (u4 ()))
+      | 0x14 -> table.(!count - Int64.to_int (u8 ()))
+      | 0x08 ->
+        let h = u4 () in
+        block (Int32.to_int (Int32.logand h 0xFFl)) (Int32.to_int (Int32.shift_right_logical h 10))
+      | 0x13 ->
+        let h = u8 () in
+        block (Int64.to_int (Int64.logand h 0xFFL)) (Int64.to_int (Int64.shift_right_logical h 10))
+      | 0x09 -> str (byte ())
+      | 0x0A -> str (Int32.to_int (u4 ()))
+      | 0x15 -> str (Int64.to_int (u8 ()))
+      | 0x0B -> double ~little:false
+      | 0x0C -> double ~little:true
+      | 0x0D -> double_array (byte ()) ~little:false
+      | 0x0E -> double_array (byte ()) ~little:true
+      | 0x0F -> double_array (Int32.to_int (u4 ())) ~little:false
+      | 0x07 -> double_array (Int32.to_int (u4 ())) ~little:true
+      | 0x16 -> double_array (Int64.to_int (u8 ())) ~little:false
+      | 0x17 -> double_array (Int64.to_int (u8 ())) ~little:true
+      | 0x18 -> custom ~with_len:true
+      | 0x19 | 0x12 -> custom ~with_len:false
+      | 0x10 | 0x11 -> raise (Intern_error "input_value: code pointer")
+      | n -> raise (Intern_error (Printf.sprintf "input_value: ill-formed message (code 0x%x)" n))
+  and block tag size =
+    if size = 0 then atom tag
+    else begin
+      let v = remember (alloc c ~tag (List.init size (fun _ -> unit))) in
+      for n = 0 to size - 1 do set_field v n (read ()) done;
+      (* Objects get fresh ids in the reading runtime. *)
+      if tag = 248 && size >= 2 then (set_field v 1 (val_int !next_oid); incr next_oid);
+      v
+    end in
+  read ()
+
+(* The object at [pos] of [s]. *)
+let intern c s ~pos =
+  let header_len, _, num_objects = intern_header s ~pos in
+  intern_value c s ~pos:(pos + header_len) ~num_objects
+
+(* Operand words of each instruction, by opcode (isa/opcode.ml): S switch, C closurerec, and
+   P / Q the C calls (the primitive's number is the operand at +1 / +2). *)
+let shapes = "00000000100000000011100001000011100021111012C000100011122101012111100001100001100000111S01000PPPPPQ000010000100000000000000000011002222220022200000000011"
+let c_call1 = 93
+let return_op = 40
+
+(* Point every C call of freshly compiled code at the host (0xFFFF: not a primitive the core
+   has), and list its sites with their argument counts. *)
+let renumber_code (code : int32 array) =
+  let sites = ref [] in
+  let rec walk pc =
+    if pc < Array.length code then begin
+      let op = Int32.to_int code.(pc) in
+      let shape = shapes.[op] in
+      let length =
+        match shape with
+        | 'P' ->
+          sites := (pc, op - c_call1 + 1, !exe.prims.(Int32.to_int code.(pc + 1))) :: !sites;
+          code.(pc + 1) <- 0xFFFFl; 2
+        | 'Q' ->
+          sites := (pc, Int32.to_int code.(pc + 1), !exe.prims.(Int32.to_int code.(pc + 2))) :: !sites;
+          code.(pc + 2) <- 0xFFFFl; 3
+        | 'S' -> let n = Int32.to_int code.(pc + 1) in 2 + (n land 0xFFFF) + (n lsr 16)
+        | 'C' -> 3 + Int32.to_int code.(pc + 1)
+        | ch -> 1 + Char.code ch - Char.code '0' in
+      walk (pc + length)
+    end in
+  walk 0;
+  List.rev !sites
 
 let run c name (args : int32 array) =
   let arg n = args.(n) in
   let iarg n = int_of (arg n) in
   match name with
-  | "caml_sys_open" -> Raise (sys_error c (string_value (arg 0) ^ ": No such file or directory"))
-  | "caml_sys_file_exists" | "caml_sys_is_directory" | "caml_sys_is_regular_file" -> Return (bool false)
-  | "caml_sys_close" | "caml_ml_close_channel" -> Return unit
+  | "caml_sys_open" ->
+    let path = string_value (arg 0) in
+    let fd = fs_open path in
+    if fd < 0 then Raise (sys_error c (path ^ ": No such file or directory")) else Return (val_int fd)
+  | "caml_sys_close" ->
+    fs_close (iarg 0); Hashtbl.remove inputs (iarg 0); Return unit
+  | "caml_ml_close_channel" ->
+    let fd = chan_fd (arg 0) in
+    if fd > 2 then fs_close fd;
+    Hashtbl.remove inputs fd;
+    Return unit
+  | "caml_sys_file_exists" -> Return (bool (fs_exists (string_value (arg 0))))
+  | "caml_sys_is_directory" ->
+    let path = string_value (arg 0) in
+    if fs_exists path then Return (bool (fs_is_dir path))
+    else Raise (sys_error c (path ^ ": No such file or directory"))
+  | "caml_sys_is_regular_file" ->
+    let path = string_value (arg 0) in
+    Return (bool (fs_exists path && not (fs_is_dir path)))
+  | "caml_sys_read_directory" ->
+    let strings = List.map (fun e -> string c e) (fs_read_dir (string_value (arg 0))) in
+    Return (if strings = [] then atom 0 else alloc c ~tag:0 strings)
+  | "caml_sys_getcwd" -> Return (string c "/")
   | "caml_sys_isatty" -> Return (bool (iarg 0 <= 2))
   | "caml_channel_descriptor" -> Return (val_int (chan_fd (arg 0)))
-  | ("caml_ml_input" | "caml_ml_input_char" | "caml_ml_input_scan_line") when chan_fd (arg 0) <> 0 ->
-    bad_descriptor c
   | "caml_ml_input" ->
-    if stdin_available () = 0 then fill_line ();
-    let n = min (iarg 3) (stdin_available ()) in
+    let fd = chan_fd (arg 0) in
+    let st = input_state fd in
+    if available st = 0 then ignore (fill fd st);
+    let n = min (iarg 3) (available st) in
     for k = 0 to n - 1 do
-      set_byte (arg 1) (iarg 2 + k) (Char.code !stdin_buf.[!stdin_pos + k])
+      set_byte (arg 1) (iarg 2 + k) (Char.code st.buf.[st.pos + k])
     done;
-    stdin_pos := !stdin_pos + n;
+    st.pos <- st.pos + n;
     Return (val_int n)
   | "caml_ml_input_char" ->
-    if stdin_available () = 0 then fill_line ();
-    if stdin_available () = 0 then Raise (end_of_file c)
+    let fd = chan_fd (arg 0) in
+    let st = input_state fd in
+    ensure fd st 1;
+    if available st = 0 then Raise (end_of_file c)
     else begin
-      let ch = !stdin_buf.[!stdin_pos] in
-      incr stdin_pos;
+      let ch = st.buf.[st.pos] in
+      st.pos <- st.pos + 1;
       Return (val_int (Char.code ch))
+    end
+  | "caml_ml_input_int" ->
+    let fd = chan_fd (arg 0) in
+    let st = input_state fd in
+    ensure fd st 4;
+    if available st < 4 then Raise (end_of_file c)
+    else begin
+      let v = Int32.to_int (String.get_int32_be st.buf st.pos) in
+      st.pos <- st.pos + 4;
+      Return (val_int v)
     end
   | "caml_ml_input_scan_line" ->
     (* The length of the line including its newline, or minus what is buffered if none. *)
-    let rec scan () =
-      match String.index_from_opt !stdin_buf !stdin_pos '\n' with
-      | Some i -> i - !stdin_pos + 1
+    let fd = chan_fd (arg 0) in
+    let st = input_state fd in
+    let rec scan from =
+      match String.index_from_opt st.buf from '\n' with
+      | Some i -> i - st.pos + 1
       | None ->
-        if !stdin_eof then - (stdin_available ()) else (fill_line (); scan ())
+        let seen = available st in
+        if fill fd st = 0 then - (available st) else scan (st.pos + seen)
     in
-    Return (val_int (scan ()))
+    Return (val_int (if available st = 0 && fill fd st = 0 then 0 else scan st.pos))
+  | "caml_ml_seek_in" | "caml_ml_seek_in_64" ->
+    let fd = chan_fd (arg 0) in
+    let st = input_state fd in
+    let pos = if name = "caml_ml_seek_in" then iarg 1 else Int64.to_int (int64_value (arg 1)) in
+    fs_seek fd pos;
+    st.buf <- ""; st.pos <- 0; st.offset <- pos; st.eof <- false;
+    Return unit
+  | "caml_ml_pos_in" -> let st = input_state (chan_fd (arg 0)) in Return (val_int (st.offset - available st))
+  | "caml_ml_channel_size" -> Return (val_int (fs_size (chan_fd (arg 0))))
   | "caml_alloc_stack" -> alloc_stack c arg
   | "caml_continuation_use_noexc" -> Return (continuation_use (arg 0))
   | "caml_continuation_use_and_update_handler_noexc" ->
@@ -851,8 +1089,12 @@ let run c name (args : int32 array) =
   (* Sys: we are 32-bit, little-endian, Unix, bytecode. *)
   | "caml_sys_executable_name" -> Return (string c "ae350")
   | "caml_sys_proc_self_exe" -> Return none
-  | "caml_sys_getenv_opt" -> Return none
-  | "caml_sys_getenv" -> Raise (not_found c)
+  | "caml_sys_getenv_opt" ->
+    (match getenv (string_value (arg 0)) with
+     | Some v -> Return (alloc c ~tag:0 [ string c v ])
+     | None -> Return none)
+  | "caml_sys_getenv" | "caml_sys_unsafe_getenv" ->
+    (match getenv (string_value (arg 0)) with Some v -> Return (string c v) | None -> Raise (not_found c))
   | "caml_sys_get_config" ->
     let os_type = string c "Unix" in
     Return (alloc c ~tag:0 [ os_type; val_int 32; val_int 0 ])
@@ -1167,4 +1409,222 @@ let run c name (args : int32 array) =
     (match Engines.lex_engine ~new_:(name = "caml_new_lex_engine") ~tbl:(arg 0) ~start_state:(iarg 1) ~lexbuf:(arg 2) with
      | v -> Return v
      | exception Engines.Failure_lexing_empty_token -> Raise (failure c "lexing: empty token"))
+  (* Domains and atomics: one domain *)
+  | "caml_domain_dls_compare_and_set" ->
+    if Int32.equal (peek 0) (arg 0) then (poke 0 (arg 1); Return (bool true)) else Return (bool false)
+  | "caml_ml_domain_id" | "caml_ml_domain_index" -> Return (val_int 0)
+  | "caml_recommended_domain_count" | "caml_domain_count" -> Return (val_int 1)
+  | "caml_ml_domain_cpu_relax" -> Return unit
+  | "caml_atomic_load" -> Return (field (arg 0) 0)
+  | "caml_atomic_exchange" ->
+    let old = field (arg 0) 0 in
+    set_field (arg 0) 0 (arg 1);
+    Return old
+  | "caml_atomic_cas" ->
+    if Int32.equal (field (arg 0) 0) (arg 1) then (set_field (arg 0) 0 (arg 2); Return (bool true))
+    else Return (bool false)
+  | "caml_atomic_fetch_add" ->
+    let old = field (arg 0) 0 in
+    set_field (arg 0) 0 (val_int (int_of old + iarg 1));
+    Return old
+  (* Weak arrays and ephemerons, held strongly *)
+  | "caml_weak_create" | "caml_ephe_create" ->
+    Return (alloc c ~tag:0 (unit :: ephe_none :: List.init (iarg 0) (fun _ -> ephe_none)))
+  | "caml_weak_set" | "caml_ephe_set_key" ->
+    let v =
+      if name = "caml_ephe_set_key" then arg 2
+      else if is_int (arg 2) then ephe_none
+      else field (arg 2) 0 in
+    set_field (arg 0) (ephe_first_key + iarg 1) v;
+    Return unit
+  | "caml_ephe_unset_key" -> set_field (arg 0) (ephe_first_key + iarg 1) ephe_none; Return unit
+  | "caml_weak_get" | "caml_weak_get_copy" | "caml_ephe_get_key" | "caml_ephe_get_key_copy" ->
+    Return (ephe_get c (arg 0) (ephe_first_key + iarg 1))
+  | "caml_weak_check" | "caml_ephe_check_key" ->
+    Return (bool (not (Int32.equal (field (arg 0) (ephe_first_key + iarg 1)) ephe_none)))
+  | "caml_weak_blit" | "caml_ephe_blit_key" ->
+    let len = iarg 4 in
+    let values = List.init len (fun k -> field (arg 0) (ephe_first_key + iarg 1 + k)) in
+    List.iteri (fun k v -> set_field (arg 2) (ephe_first_key + iarg 3 + k) v) values;
+    Return unit
+  | "caml_ephe_set_data" -> set_field (arg 0) 1 (arg 1); Return unit
+  | "caml_ephe_unset_data" -> set_field (arg 0) 1 ephe_none; Return unit
+  | "caml_ephe_get_data" | "caml_ephe_get_data_copy" -> Return (ephe_get c (arg 0) 1)
+  | "caml_ephe_check_data" -> Return (bool (not (Int32.equal (field (arg 0) 1) ephe_none)))
+  | "caml_ephe_blit_data" -> set_field (arg 1) 1 (field (arg 0) 1); Return unit
+  (* Finalisers never run: nothing is ever finalised early, which is allowed. *)
+  | "caml_final_register" | "caml_final_register_called_without_value" | "caml_final_release" -> Return unit
+  | "caml_lazy_read_result" ->
+    let v = arg 0 in
+    Return (if is_block v && tag_of v = 250 then field v 0 else v)
+  | "caml_obj_raw_field" -> Return (field (arg 0) (iarg 1))
+  | "caml_obj_set_raw_field" -> set_field (arg 0) (iarg 1) (arg 2); Return unit
+  | "caml_obj_add_offset" -> Return (Int32.add (arg 0) (Int32.of_int (iarg 1)))
+  | "caml_obj_compare_and_swap" ->
+    if Int32.equal (field (arg 0) (iarg 1)) (arg 2) then (set_field (arg 0) (iarg 1) (arg 3); Return (bool true))
+    else Return (bool false)
+  | "caml_obj_is_shared" -> Return (bool true)
+  | "caml_get_public_method" -> Return (public_method (arg 0) (arg 1))
+  | "caml_int_as_pointer" -> Return (Int32.sub (arg 0) 1l)
+  (* GC and runtime: little to say *)
+  | "caml_gc_get" -> Return (alloc c ~tag:0 (List.init 11 (fun _ -> val_int 0)))
+  | "caml_gc_set" | "caml_gc_tweak_set" | "caml_ml_gc_ramp_up" | "caml_ml_gc_ramp_down" -> Return unit
+  | "caml_gc_stat" | "caml_gc_quick_stat" ->
+    let fl = List.init 4 (fun _ -> float c 0.) in
+    Return (alloc c ~tag:0 (fl @ List.init 13 (fun _ -> val_int 0)))
+  | "caml_gc_tweak_list_active" -> Return (val_int 0)
+  | "caml_get_minor_free" -> Return (val_int 0)
+  | "caml_memprof_start" | "caml_memprof_stop" | "caml_memprof_discard" -> Return unit
+  | "caml_memprof_is_sampling" -> Return (bool false)
+  | "caml_ml_debug_info_status" -> Return (val_int 0)
+  | "caml_runtime_variant" | "caml_runtime_parameters" -> Return (string c "")
+  | "caml_install_signal_handler" -> Return (val_int 0)
+  | "caml_terminfo_rows" -> Return (val_int 24)
+  | "caml_xdg_defaults" -> Return (val_int 0)
+  | "caml_ml_runtime_events_are_active" -> Return (bool false)
+  | "caml_set_parser_trace" -> Return (bool false)
+  | "caml_zstd_initialize" -> Return (bool false)
+  | "caml_restore_raw_backtrace" -> Return unit
+  | "caml_raw_backtrace_length" -> Return (val_int 0)
+  | "caml_convert_raw_backtrace" | "caml_get_current_callstack" -> Return (atom 0)
+  | "caml_get_global_data" -> Return c.globals
+  | "caml_alloc_dummy" ->
+    let n = iarg 0 in
+    Return (if n = 0 then atom 0 else alloc c ~tag:0 (List.init n (fun _ -> unit)))
+  | "caml_alloc_dummy_float" ->
+    let n = 2 * iarg 0 in
+    Return (if n = 0 then atom 0 else alloc c ~tag:0 (List.init n (fun _ -> unit)))
+  | "caml_alloc_dummy_lazy" -> Return (alloc c ~tag:0 [ unit ])
+  | "caml_update_dummy" ->
+    (* Give the dummy the new value's tag and contents. *)
+    let dummy = arg 0 and v = arg 1 in
+    if size_of dummy > 0 then begin
+      poke (word_of dummy - 1) (header ~size:(size_of dummy) ~tag:(tag_of v));
+      for i = 0 to size_of v - 1 do set_field dummy i (field v i) done
+    end;
+    Return unit
+  | "caml_update_dummy_lazy" ->
+    let dummy = arg 0 and v = arg 1 in
+    let t = if is_int v then 1000 else tag_of v in
+    if t = 246 || t = 244 || t = 250 then begin
+      poke (word_of dummy - 1) (header ~size:(size_of dummy) ~tag:t);
+      for i = 0 to size_of v - 1 do set_field dummy i (field v i) done
+    end else begin
+      set_field dummy 0 v;
+      poke (word_of dummy - 1) (header ~size:1 ~tag:250)
+    end;
+    Return unit
+  | "caml_backtrace_status" -> Return (bool false)
+  | "caml_record_backtrace" | "caml_reset_afl_instrumentation" -> Return unit
+  | "caml_ml_runtime_events_start" | "caml_ml_runtime_events_pause" | "caml_ml_runtime_events_resume" -> Return unit
+  | "caml_sys_system_command" -> Return (val_int 127)
+  | "caml_gc_minor_words" -> Return (float c 0.)
+  | "caml_gc_counters" -> let a = float c 0. in let b = float c 0. in let d = float c 0. in Return (alloc c ~tag:0 [ a; b; d ])
+  | "caml_gc_full_major" | "caml_gc_minor" | "caml_gc_major" | "caml_gc_compaction" | "caml_gc_major_slice" -> Return (val_int 0)
+  | "caml_gc_tweak_get" -> Return (val_int 0)
+  | "caml_ml_set_buffered" -> set_field (arg 0) 2 (arg 1); Return unit
+  | "caml_ml_is_buffered" -> Return (field (arg 0) 2)
+  | "caml_ml_condition_new" -> Return (alloc c ~tag:custom_tag [ val_int (Char.code 'm'); val_int 1 ])
+  | "caml_ml_condition_signal" | "caml_ml_condition_broadcast" -> Return unit
+  | "caml_ml_open_descriptor_in_with_flags" | "caml_ml_open_descriptor_out_with_flags" -> Return (channel c ~fd:(iarg 0))
+  | "caml_sys_argv" -> Return (alloc c ~tag:0 [ string c "ae350" ])
+  | "caml_sys_get_argv" ->
+    let exe = string c "ae350" in
+    let argv = alloc c ~tag:0 [ exe ] in
+    Return (alloc c ~tag:0 [ exe; argv ])
+  | "caml_sys_modify_argv" -> Return unit
+  | "caml_sys_temp_dir_name" -> Return (string c "/tmp")
+  | "caml_sys_const_standard_library_default" -> Return (string c "/usr/local/lib/ocaml")
+  | "caml_sys_get_stdlib_dirs" -> Return (alloc c ~tag:0 [ arg 0; none ])
+  | "caml_sys_random_seed" -> Return (alloc c ~tag:0 (List.init 12 (fun _ -> val_int (mcycle () land 0x3FFFFFFF))))
+  | "caml_sys_time" | "caml_sys_time_include_children" -> Return (float c (float_of_int (mcycle ()) /. 4e8))
+  | "caml_dynlink_open_lib" | "caml_dynlink_lookup_symbol" | "caml_dynlink_add_primitive" ->
+    Raise (failure c "dynamic loading of C libraries isn't supported")
+  | "caml_dynlink_get_current_libs" -> Return (atom 0)
+  | "caml_dynlink_close_lib" | "caml_static_release_bytecode" -> Return unit
+  | "caml_check_alignment_bigstring" -> Return (bool (iarg 1 mod iarg 2 = 0))
+  | "caml_fill_bigstring" ->
+    for k = 0 to iarg 2 - 1 do Bigarray.write (arg 0) ~ofs:(iarg 1 + k) ~n:1 (Int64.of_int (iarg 3 land 0xFF)) done;
+    Return unit
+  | "caml_compare_bigstring" ->
+    let get v off k = Int64.to_int (Bigarray.read v ~ofs:(off + k) ~n:1) in
+    let rec go k =
+      if k >= iarg 4 then 0
+      else match compare (get (arg 0) (iarg 1) k) (get (arg 2) (iarg 3) k) with 0 -> go (k + 1) | r -> r in
+    Return (val_int (go 0))
+  | "caml_blit_bigstring_to_bigstring" | "caml_blit_string_to_bigstring" | "caml_blit_bigstring_to_string" ->
+    let src = arg 0 and src_off = iarg 1 and dst = arg 2 and dst_off = iarg 3 and len = iarg 4 in
+    let from_string = name = "caml_blit_string_to_bigstring" and to_bytes = name = "caml_blit_bigstring_to_string" in
+    let get k =
+      let i = src_off + k in
+      if from_string then (Int32.to_int (Int32.shift_right_logical (field src (i / 4)) (8 * (i mod 4)))) land 0xFF
+      else Int64.to_int (Bigarray.read src ~ofs:i ~n:1) in
+    (* Read everything first: the two may overlap. *)
+    let bytes = List.init (max 0 len) get in
+    List.iteri (fun k b ->
+      if to_bytes then set_byte dst (dst_off + k) b
+      else Bigarray.write dst ~ofs:(dst_off + k) ~n:1 (Int64.of_int b)) bytes;
+    Return unit
+  | "caml_exp2_float" -> Return (float c (Float.exp2 (float_value (arg 0))))
+  | "caml_nextafter_float" -> Return (float c (Float.next_after (float_value (arg 0)) (float_value (arg 1))))
+  | "caml_marshal_data_size" ->
+    let _, data_len, _ = intern_header (string_value (arg 0)) ~pos:(iarg 1) in
+    Return (val_int data_len)
+  | "caml_input_value_from_bytes" ->
+    (match intern c (string_value (arg 0)) ~pos:(iarg 1) with
+     | v -> Return v
+     | exception Intern_error msg -> Raise (failure c msg))
+  | "caml_input_value" ->
+    let fd = chan_fd (arg 0) in
+    let st = input_state fd in
+    (match
+       ensure fd st 32;
+       let header_len, data_len, num_objects = intern_header st.buf ~pos:st.pos in
+       ensure fd st (header_len + data_len);
+       if available st < header_len + data_len then raise (Intern_error "input_value: truncated object");
+       let v = intern_value c st.buf ~pos:(st.pos + header_len) ~num_objects in
+       st.pos <- st.pos + header_len + data_len;
+       v
+     with
+     | v -> Return v
+     | exception Intern_error msg ->
+       if available st = 0 then Raise (end_of_file c) else Raise (failure c msg))
+  | "caml_dynlink_get_bytecode_sections" when not (is_int (peek 2)) -> Return (peek 2)
+  | "caml_dynlink_get_bytecode_sections" ->
+    let section s = if s = "" then unit else intern c s ~pos:0 in
+    let symb = section !exe.symb in
+    let crcs = section !exe.crcs in
+    let rec list = function
+      | [] -> val_int 0
+      | x :: rest -> let tail = list rest in alloc c ~tag:0 [ string c x; tail ] in
+    let prims = list (Array.to_list !exe.prims) in
+    let sections = alloc c ~tag:0 [ symb; crcs; prims; val_int 0 ] in
+    poke 2 sections;
+    Return sections
+  | "caml_realloc_global" ->
+    let old = c.globals in
+    let actual = size_of old in
+    let requested = iarg 0 in
+    if requested < actual then Return unit
+    else begin
+      let n = (requested + 0x100) land lnot 0xFF in
+      Set_globals (alloc c ~tag:0 (List.init n (fun k -> if k < actual then field old k else val_int 0)))
+    end
+  | "caml_reify_bytecode" ->
+    (* The code, a char bigarray: [custom_bigarray; kind; layout; length; bytes...], packed
+       little-endian like opcodes. *)
+    let prog = arg 0 in
+    let bytes = int_of (field prog 3) in
+    let words = Array.init (bytes / 4) (fun k -> Int64.to_int32 (Bigarray.read prog ~ofs:(4 * k) ~n:4)) in
+    let code = Array.append words [| Int32.of_int return_op; 1l |] in
+    let base = if !code_top < 0 then !exe.code_words else !code_top in
+    let closure =
+      alloc c ~tag:closure_tag [ Int32.logor 0x80000000l (Int32.of_int (base lsl 2)); 5l ] in
+    let bytecode = alloc c ~tag:251 [ val_int base; val_int (Array.length code) ] in
+    let result = alloc c ~tag:0 [ bytecode; closure ] in
+    let sites = renumber_code code in
+    pending_code := (base, code) :: !pending_code;
+    new_sites := List.map (fun (pc, n, name) -> (base + pc, n, name)) sites @ !new_sites;
+    code_top := base + Array.length code;
+    Return result
   | name -> raise (Unsupported name)

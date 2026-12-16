@@ -35,7 +35,9 @@ let () =
       | _ -> failwith "not a C_CALL"
     in
     let prims = List.map (fun (pc, name) -> pc, nargs pc, name) image.Image.primitive_at @ List.map (fun (pc, name) -> pc, 0, name) (Image.effect_sites image) in
-    Runner.run ~packets:(Buffer.contents buffer) ~prims;
+    let section n = Option.value (List.assoc_opt n image.Image.exe.Bytecode_exe.sections) ~default:"" in
+    let exe = { Calls.symb = section "SYMB"; crcs = section "CRCS"; prims = image.Image.primitives; code_words = Array.length image.Image.code } in
+    Runner.run ~exe ~packets:(Buffer.contents buffer) ~prims ();
     flush stdout;
     0)
   |> exit

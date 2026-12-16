@@ -171,12 +171,15 @@ long sysconf(int name)
     }
 }
 
-/* OCaml's runtime reads these. */
+/* OCaml's runtime reads these. RUNPARAM: one domain, and -DRUNPARAM=... to tune. */
+#ifndef RUNPARAM
+#define RUNPARAM "d=1"
+#endif
 char *getenv(const char *name)
 {
     TRACE_("getenv", name[0], name[1]);
     if (!strcmp(name, "OCAMLRUNPARAM") || !strcmp(name, "CAMLRUNPARAM"))
-        return (char *)"d=1";
+        return (char *)RUNPARAM;
     return 0;
 }
 int getentropy(void *buf, size_t n)
