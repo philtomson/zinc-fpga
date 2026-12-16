@@ -34,12 +34,12 @@ let flush () =
     let rec runs = function
       | [] -> ()
       | (a, w) :: rest ->
-        let rec take next acc = function
-          | (a2, w2) :: more when a2 = next -> take (next + 1) (w2 :: acc) more
-          | (a2, w2) :: more when a2 = next - 1 -> take next (w2 :: List.tl acc) more
+        let rec take next acc n = function
+          | (a2, w2) :: more when a2 = next && n < 65535 -> take (next + 1) (w2 :: acc) (n + 1) more
+          | (a2, w2) :: more when a2 = next - 1 -> take next (w2 :: List.tl acc) n more
           | rest -> List.rev acc, rest
         in
-        let words, rest = take (a + 1) [ w ] rest in
+        let words, rest = take (a + 1) [ w ] 1 rest in
         let n = List.length words in
         raw_packet 'Z' a (Int32.of_int n);
         let b = Bytes.create (4 * n) in

@@ -856,6 +856,13 @@ let flush_code () =
   List.iter (fun (base, words) -> bulk_code base words) (List.rev !pending_code);
   pending_code := []
 
+(* A new program: forget the last one's compiled code, open files and unmarshalling ids. *)
+let reset () =
+  code_top := -1;
+  new_sites := [];
+  pending_code := [];
+  Hashtbl.reset inputs
+
 exception Intern_error of string
 
 (* Unmarshalling (runtime/intern.c) into the heap: input_value, for .cmi files and the
@@ -1587,13 +1594,11 @@ let run c name (args : int32 array) =
   | "caml_memprof_is_sampling" -> Return (bool false)
   | "caml_ml_debug_info_status" -> Return (val_int 0)
   | "caml_runtime_variant" | "caml_runtime_parameters" -> Return (string c "")
-  | "caml_install_signal_handler" -> Return (val_int 0)
   | "caml_terminfo_rows" -> Return (val_int 24)
   | "caml_xdg_defaults" -> Return (val_int 0)
   | "caml_ml_runtime_events_are_active" -> Return (bool false)
   | "caml_set_parser_trace" -> Return (bool false)
   | "caml_zstd_initialize" -> Return (bool false)
-  | "caml_restore_raw_backtrace" -> Return unit
   | "caml_raw_backtrace_length" -> Return (val_int 0)
   | "caml_convert_raw_backtrace" | "caml_get_current_callstack" -> Return (atom 0)
   | "caml_get_global_data" -> Return c.globals

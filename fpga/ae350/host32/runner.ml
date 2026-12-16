@@ -10,29 +10,18 @@ let unit_value = Int32.logor (Int32.shift_left 0l 1) 1l
 let say s = Calls.write_out s
 let hex w = Printf.sprintf "%08lx" w
 
-let run ?(blob_len = 0) ?(exe = { Calls.symb = ""; crcs = ""; prims = [||]; code_words = 0 }) ~packets ~prims () =
-  Calls.exe := exe;
+(* The link: select it, resync and ping the machine. *)
+let start () =
   select 1;
   resync ();
   (match query 'P' 0 0l with
    | 0x5A494E43l -> ()
-   | _ -> say "no ZINC\n"; exit 1);
-  (* The load packets, in slices: one stub call each. *)
-  let total = String.length packets and slice = Bytes.create 1024 in
-  let rec send_from pos =
-    if pos < total then begin
-      let n = min 1024 (total - pos) in
-      Bytes.blit_string packets pos slice 0 n;
-      send_buf slice n;
-      send_from (pos + n)
-    end
-  in
-  (* The packets are in the blob when there is one: sent from there, in place. *)
-  if blob_len > 0 then begin
-    let rec go pos = if pos < blob_len then (let n = min 4096 (blob_len - pos) in blob_send pos n; go (pos + n)) in
-    go 0
-  end else
-  send_from 0;
+   | _ -> say "no ZINC\n"; exit 1)
+
+(* Answer the program's host calls until it stops: its exit code, or -1 (it halted, or died
+   with an uncaught exception, which is reported). [prims] are its C call sites (pc, number of
+   arguments, name). *)
+let serve ~prims () =
   let table = Hashtbl.create 256 in
   List.iter (fun (pc, nargs, name) -> Hashtbl.replace table pc (nargs, name)) prims;
   let add_sites () = List.iter (fun (pc, n, name) -> Hashtbl.replace table pc (n, name)) !Calls.new_sites; Calls.new_sites := [] in
@@ -60,7 +49,7 @@ let run ?(blob_len = 0) ?(exe = { Calls.symb = ""; crcs = ""; prims = [||]; code
       let sp = Int32.to_int (be32 s 26) and heap = Int32.to_int (be32 s 30) in
       let reserved = Int32.to_int (be32 s 34) in
       let nargs, name =
-        try Hashtbl.find table pc with Not_found -> say "unknown host call pc\n"; exit 1 in
+        try Hashtbl.find table pc with Not_found -> say "unknown host call pc\n"; packet 'X' 0 0l; raise Exit in
       tick t_args;
       let args =
         Array.init nargs (fun k ->
@@ -77,11 +66,11 @@ let run ?(blob_len = 0) ?(exe = { Calls.symb = ""; crcs = ""; prims = [||]; code
       | exception Calls.Need words ->
         packet 'K' 2 (Int32.of_int (max words (2 * reserved))); packet 'A' 0 0l; loop ()
       | exception Calls.Unsupported name ->
-        say ("\n[host32] unsupported primitive " ^ name ^ "\n"); packet 'X' 0 0l; select 0; exit 1
+        say ("\n[host32] unsupported primitive " ^ name ^ "\n"); packet 'X' 0 0l; (255, s)
     end else if flags land 1 = 0 then (-1, s)
     else (packet 'A' 0 0l; loop ())
   in
-  let code, s = loop () in
+  let code, s = try loop () with Exit -> (255, Bytes.make 54 '\000') in
   if code < 0 && u8 s 0 land 8 <> 0 then
     say ("Fatal error: exception " ^ Calls.format_exception ~globals:(be32 s 22) (be32 s 6) ^ "\n");
   say (Printf.sprintf "\n[host32] %d host calls, %s, steps %s cycles %s\n" !calls
@@ -92,4 +81,26 @@ let run ?(blob_len = 0) ?(exe = { Calls.symb = ""; crcs = ""; prims = [||]; code
     Hashtbl.iter (fun name (n, t) -> say (Printf.sprintf "[host32]   %-28s %6d calls %6d kticks/call\n" name n (t / 1000 / n))) per;
   if mcycle () <> 0 then
     say (Printf.sprintf "[host32] ticks (M): wait %d args %d run %d reply %d\n" (!t_wait / 1000000) (!t_args / 1000000) (!t_run / 1000000) (!t_reply / 1000000));
+  code
+
+let run ?(blob_len = 0) ?(exe = { Calls.symb = ""; crcs = ""; prims = [||]; code_words = 0 }) ~packets ~prims () =
+  Calls.exe := exe;
+  start ();
+  (* The load packets, in slices: one stub call each. *)
+  let total = String.length packets and slice = Bytes.create 1024 in
+  let rec send_from pos =
+    if pos < total then begin
+      let n = min 1024 (total - pos) in
+      Bytes.blit_string packets pos slice 0 n;
+      send_buf slice n;
+      send_from (pos + n)
+    end
+  in
+  (* The packets are in the blob when there is one: sent from there, in place. *)
+  if blob_len > 0 then begin
+    let rec go pos = if pos < blob_len then (let n = min 4096 (blob_len - pos) in blob_send pos n; go (pos + n)) in
+    go 0
+  end else
+  send_from 0;
+  ignore (serve ~prims ());
   select 0

@@ -195,92 +195,49 @@ first. If `ZINC_SERIAL` is set, it overrides the default port.
 - Floats, and many small reads or writes, are slow: each takes a round trip
   over the serial line.
 
-## Running the host code on the AE350 (not started)
+## Running the host code on the AE350
 
-The GW5AST-138 has a hard RISC-V subsystem, the AE350 (an Andes A25,
-RV32IMAFDC). Running `zinc.exe`'s work there instead of on the computer would
-remove the serial round trip from every host call.
+The GW5AST-138 has a hard RISC-V subsystem, the AE350 (an Andes A25, RV32).
+Running `zinc.exe`'s work there instead of on the computer removes the computer
+from the loop: the aim is a board that runs on its own. **This works for
+programs and for the toplevel.** The AE350 shares the DDR3 with the machine, loads
+programs onto it over a byte link and answers their host calls, in OCaml
+bytecode running on the OCaml 5.5.0 runtime cross-compiled for RV32 with newlib.
+The OCaml toplevel runs this way, typed at over the serial console, with its
+standard library's `.cmi` files in DDR3 and a writable in-memory file system.
+[fpga/ae350/README.md](fpga/ae350/README.md) says how to build and run it.
 
-This is the intended route to a board that runs without a computer: the OCaml 5
-runtime (`libcamlrun`) and newlib on the AE350, linked with `zinc.exe`'s
-bytecode. It waits on room in ZINC's logic.
+How it got there, and what was decided:
 
-OCaml 5 has no native compiler for 32-bit targets, but none is needed: the
-bytecode interpreter is C. Cross-compile the runtime for RV32 and link it with
-the host program's bytecode, packed into a C object by `ocamlc -output-obj`.
-`ocamlcc` is not a way: it supports OCaml 3.12 and 4.00 only, and its last
-commit was in 2013.
+- **No native compiler is needed.** OCaml 5 has no 32-bit native code generation,
+  but the bytecode interpreter is C. `build-runtime.sh` builds its runtime for
+  RV32, and the host code is compiled to 32-bit bytecode with a cross `ocamlc`.
+- **The host code was rewritten, not ported.** `zinc.exe`'s `host/host_calls.ml`
+  holds 32-bit words in `int`, which is 31 bits on the AE350: the top bit
+  is silently lost. `fpga/ae350/host32/` is the same work with `int32` words
+  and the standard library only (no Base, no `Unix`), and it builds for the
+  computer too (`host32/pc/`), which is how it is tested. The 31 test programs
+  match the 32-bit `ocamlrun`, except `rec_test`, which takes too long to finish.
+- **Atomics.** An `amoswap.w` on a DDR3 line that isn't in the data cache
+  repeats its bus read forever on this core, so the runtime is built without the
+  A extension and its atomics are library calls (`atomic_shim.c`), with one
+  thread.
+- **Files.** The AE350 has no SD card, flash or network driver. The standard
+  library's `.cmi` files and the programs are bundled in the program image,
+  read in place from DDR3, and a RAM file system over them takes writes.
 
-The runtime needs a C library and, in OCaml 5, threads:
+What isn't done:
 
-| Option | What it takes |
-|---|---|
-| Bare metal, OCaml 4.14 runtime | A small C library such as picolibc. This runtime does not require threads. |
-| Bare metal, OCaml 5 runtime | The same, plus stand-ins for pthreads (`ocaml-solo5` does this, though not for RV32). |
-| Zephyr | A C library and some pthreads. There is a Zephyr board for the AE350 on this hardware. |
-| Linux | The easiest for the runtime. OpenSBI and U-Boot run on this board; Linux has not been tried. |
-
-**The host code does not work on 32-bit as it is.** It was built with a
-32-bit OCaml 5.5.0 (bytecode, in an i386 Debian container):
-
-- `base` v0.17 and `ppx_jane` declare themselves unavailable on 32-bit x86.
-  `base` still compiles from source; the preprocessors can run on the build
-  machine, and `Stdio` needed a small stand-in.
-- The only compile errors are 21 integer literals that do not fit, in six
-  files. With those stubbed, `zinc.exe` compiles to bytecode.
-- It would not run correctly: the board's 32-bit words are held in `int`,
-  which is 31 bits there, so the top bit is silently lost (`0x92345678` reads
-  back as `0x12345678`). Changing the word type would reach most of
-  `host/host_calls.ml` (about 450 of its lines use the value accessors, though
-  many carry only small numbers), and `protocol.ml`, `intern.ml` and
-  `layout.ml`. `Base.Int63` would do it at no cost on 64-bit, but on 32-bit it
-  is a boxed `Int64`, so words would allocate on the AE350.
-
-Two ways avoid porting the OCaml runtime:
-
-- **Rewrite the host in C** for the AE350. Words are then plain `uint32_t`,
-  and there is no runtime, atomics or `Unix` to port. The work is in the
-  primitives: the network program calls 54 different ones in the host (14 once
-  it is serving), so a first version need not cover all of `host_calls.ml`,
-  but two implementations would have to be kept in step.
-- **Run `zinc`'s host code on ZINC itself** does not work on its own: the core
-  stops while a host call is served, so something else must serve it, and
-  `int` is 31 bits there too.
-
-A native RV32 backend for OCaml 5 is possible but large. Upstream 4.14's
-RISC-V backend is 64-bit only; the older `nojb/riscv-ocaml` fork (branch 4.07)
-had RV32. OCaml 5 also appears to have removed 32-bit code generation from the
-shared passes (such as `cmm_helpers.ml`), not just the 32-bit backends, and the runtime
-would need RV32 stack switching for effects. It would not help the host code's
-integer problem (native 32-bit `int` is also 31 bits), and the host code
-mostly waits on the link rather than computing.
-
-Atomics need care on this core: an `amoswap.w` on DDR3 whose line is not
-already in the data cache repeats its bus read forever. Loading the word and
-fencing first avoids it (seen on this board; the OpenSBI and U-Boot port
-patches every atomic that way). The OCaml 5 runtime uses C11 atomics
-throughout, so it would need the same treatment; the single-threaded 4.14
-runtime should need much less of it. Another way to try: build the runtime
-without the A extension (`-march=rv32imfdc`), so that the compiler calls
-`__atomic_*` functions, and supply those by disabling interrupts. This is
-untested, and needs a newlib built to match.
-
-Besides the port, the hardware would need:
-
-- a queue between the AE350 and ZINC in place of the serial line, with the
-  same protocol;
-- shared DDR3, with arbitration: the runtime and program will not fit in the
-  AE350's 128 KB of local memory;
-- room for that logic. The design is already hard to route.
-
-On bare metal (and perhaps Zephyr) there is also no `Unix`, which the host
-code uses for files, the serial port, sockets and the clock. These calls are
-behind the `system` record and `Host_calls.net`, so an AE350 version would
-replace those, and cross-compile or replace the C stubs of `base`. With no SD
-card, flash or network driver on the AE350 yet, the files (the program image,
-the toplevel's `.cmi` files) would have to be loaded into DDR3 from outside.
-
-The board would also still need a way to send network frames.
+- **Network frames.** The board has no way to send them yet (the network
+  primitives are not ported).
+- **Persistent or loaded-at-run-time files.** Everything is in the image, which
+  loads at 115200 baud: about 8 minutes for the toplevel.
+- **Speed.** A host call costs about 8 ms. The bytecode interpreter is fast
+  enough (13 cycles an instruction), but boxing an `Int32` costs about 600 cycles
+  and a promoted list cell 14,000, so the runtime's allocator and collector are
+  to be looked at.
+- Some primitives: `caml_hash` and the rest of those the core implements aren't
+  needed, but `Marshal.to_channel` and a few others are missing.
 
 ## Conformance
 
