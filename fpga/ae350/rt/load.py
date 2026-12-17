@@ -4,14 +4,16 @@ length, the bytes), which puts it in the DDR3 at address 0 and runs it, then
 show what the program prints on the serial port (115200 8N1) until it has been
 quiet for QUIET seconds (default 3), or the program exits.
 
-INTERACTIVE=1: after the load, type at the program from this terminal instead: each line
+INTERACTIVE=1: after the load (or, with IMAGE given as "-", straight away, for a board already
+waiting at its prompt: nothing is loaded and the first prompt is assumed), type at the program from this terminal instead: each line
 you enter goes to the board when its prompt ("zinc> " or "# ", or SEND_AFTER) has appeared,
 so typing ahead is safe, and the session runs until the program exits ("[exit NN]"), you
 type ^D alone on a line (sent to the program as end-of-file, which leaves the toplevel),
 or stdin ends. The board's echo of a line is hidden, as your terminal already shows it."""
 import os, re, select, struct, sys, termios, time
 
-image = open(sys.argv[1], "rb").read()
+attach = sys.argv[1] == "-"          # "-": no image, attach to a program already waiting at its prompt
+image = b"" if attach else open(sys.argv[1], "rb").read()
 port = sys.argv[2] if len(sys.argv) > 2 else "/dev/ttyUSB1"
 quiet = float(os.environ.get("QUIET", "3"))
 
@@ -31,7 +33,7 @@ def drain(seconds):
     return out
 
 drain(0.3)
-msg = b"LOAD!" + struct.pack("<I", len(image)) + image
+msg = b"" if attach else b"LOAD!" + struct.pack("<I", len(image)) + image
 t0 = time.time()
 sent = 0
 while sent < len(msg):
@@ -67,8 +69,11 @@ while not interactive and time.time() - last < quiet:
 
 if interactive:
     # Lines typed here are queued and sent one per prompt, with the board's echo of each dropped.
-    # (Ctrl-C leaves; so does the program's [exit NN].)
+    # (Ctrl-C leaves; so does the program's [exit NN].) A line is sent as soon as it is queued
+    # and the output ends at a prompt, not only when more output arrives: at a prompt the board
+    # says nothing more, so waiting for output would never send it.
     queue, eof, instr, echo = [], False, b"", b""
+    if attach: buf = b"zinc> "          # assumed: the board is waiting at its prompt
     while True:
         r = select.select([fd] if eof else [fd, sys.stdin], [], [], 0.1)[0]
         if sys.stdin in r:
@@ -89,12 +94,13 @@ if interactive:
                 echo = b""; shown += bytes([c])
             sys.stdout.write(shown.decode("latin-1")); sys.stdout.flush()
             if re.search(rb"\[exit [0-9a-fx-]+\]\s*$", buf): break
-            if queue and re.search(send_after + rb"$", buf[-200:]):
-                line = queue.pop(0); buf = b""
-                echo = line.rstrip(b"\n\x04") + (b"\n" if line.endswith(b"\n") else b"")
-                time.sleep(0.3)
-                for i in range(0, len(line), 4):
-                    os.write(fd, line[i:i + 4]); time.sleep(0.02)
-        elif eof and not queue and re.search(send_after + rb"$", buf[-200:]):
+        at_prompt = re.search(send_after + rb"$", buf[-200:]) is not None
+        if queue and at_prompt:
+            line = queue.pop(0); buf = b""
+            echo = line.rstrip(b"\n\x04") + (b"\n" if line.endswith(b"\n") else b"")
+            time.sleep(0.3)
+            for i in range(0, len(line), 4):
+                os.write(fd, line[i:i + 4]); time.sleep(0.02)
+        elif eof and not queue and at_prompt:
             break
     sys.exit(0)
