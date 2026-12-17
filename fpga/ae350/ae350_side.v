@@ -13,6 +13,12 @@ module ae350_side #(
     input  wire zinc_tx,
     output wire uart_tx,
     output wire zinc_rx,                  // the machine's receiver: the pin, or the link
+    // the SD card, on the AE350's SPI2 (0xF0F0_0000); chip select is bit 0 of
+    // 0xE800_3000 (write only), so software can hold it across transfers
+    output wire sd_clk,
+    output wire sd_cs,
+    output wire sd_mosi,
+    input  wire sd_miso,
     // the core's data-memory port (DDR_H*), in the DDR3 controller's clock domain
     input  wire        ddr_clk,
     output wire [31:0] ddr_haddr,
@@ -41,7 +47,15 @@ module ae350_side #(
     reg  awready = 0, wready = 0, bvalid = 0, arready = 0, rvalid = 0;
     reg  [31:0] rdata = 0, cnt = 0;
     wire        cpu_txd;
+    wire spi_clk_o, spi_clk_oe, spi_mosi_o, spi_mosi_oe;
+    reg  sd_cs_q = 1'b1;
+    // not gated by the block's output enables: we are the only driver of these pins
+    assign sd_clk  = spi_clk_o;
+    assign sd_mosi = spi_mosi_o;
+    assign sd_cs   = sd_cs_q;
     ae350_axil #(.INIT_FILE(ROM), .ROM_AW(10), .DDR(1)) cpu (
+        .spi_miso(sd_miso), .spi_clk_i(sd_clk), .spi_clk_o(spi_clk_o), .spi_clk_oe(spi_clk_oe),
+        .spi_mosi_o(spi_mosi_o), .spi_mosi_oe(spi_mosi_oe),
         .core_clk(ae_core_clk), .m_axi_aclk(ae_clk), .m_axi_aresetn(ae_rstn),
         .m_axi_awaddr(awaddr), .m_axi_awvalid(awvalid), .m_axi_awready(awready),
         .m_axi_wdata(wdata), .m_axi_wstrb(wstrb), .m_axi_wvalid(wvalid), .m_axi_wready(wready),
@@ -105,7 +119,9 @@ module ae350_side #(
         link_send <= 0; link_pop <= 0; link_clr <= 0;
         if (w_go) begin
             awready <= 1; wready <= 1;
-            if (w_link) begin
+            if (w_link && awaddr[12]) begin
+                if (wstrb[0]) sd_cs_q <= wdata[0];
+            end else if (w_link) begin
                 if (!awaddr[2]) begin link_byte <= wdata[7:0]; link_send <= 1; end
                 else begin if (wstrb[0]) link_mode <= wdata[0]; link_clr <= wdata[1]; end
             end else if (!w_ram) begin

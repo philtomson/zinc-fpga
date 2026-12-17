@@ -14,6 +14,12 @@ module top (
     input  wire        uart_rx,      // V14
     output wire        uart_tx,      // U15
     output wire        led_V13,      // V13
+`ifdef ZINC_AE350
+    output wire        sd_clk,       // the SD card, on the AE350's SPI2
+    output wire        sd_cs,
+    output wire        sd_mosi,
+    input  wire        sd_miso,
+`endif
     input  wire        key1_F4,      // F4 (unused; named for the .cst)
     output wire [6:0]  pmod_seg,     // PMOD-DTx2 in PMOD0
     output wire        pmod_sel,
@@ -164,6 +170,7 @@ module top (
     // The hard RISC-V, which shares the serial pin (fpga/ae350).
     ae350_side side (.clk(clk), .uart_rx(uart_rx), .zinc_rx(zinc_rx),
                      .zinc_tx(zinc_tx), .uart_tx(uart_tx),
+                     .sd_clk(sd_clk), .sd_cs(sd_cs), .sd_mosi(sd_mosi), .sd_miso(sd_miso),
                      .ddr_clk(clk_x1), .ddr_haddr(dh_addr), .ddr_htrans(dh_trans),
                      .ddr_hwrite(dh_write), .ddr_hsize(dh_size), .ddr_hwdata(dh_wdata),
                      .ddr_hrdata(dh_rdata), .ddr_hready(dh_ready), .ddr_hresp(dh_resp));

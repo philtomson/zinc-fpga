@@ -44,6 +44,7 @@
 // THE TIE-OFFS (scan, SRAM margin and retention, memory BIST JTAG, test, SPI2,
 // I2C, DMA) are LiteX's (litex/soc/cores/cpu/gowin_ae350/core.py), the one
 // open-source design that drives the bare cell. Its debug JTAG is not brought out.
+// (Since the copy: SPI2 is brought out and its clock enabled, for the SD card.)
 `timescale 1ns / 1ps
 
 module ae350_axil #(
@@ -76,6 +77,9 @@ module ae350_axil #(
 
     input  wire [15:0] irq,                   // GP_INT: user sources of the core's PLIC
     output wire        uart1_txd,             // the core's own UART1
+    input  wire        spi_miso,              // SPI2 (chip select is the design's)
+    input  wire        spi_clk_i,             // the clock as it is on the pin
+    output wire        spi_clk_o, spi_clk_oe, spi_mosi_o, spi_mosi_oe,
     input  wire        uart1_rxd,
     output wire        cpu_wfi,               // high while the core sleeps in WFI
 
@@ -201,7 +205,7 @@ module ae350_axil #(
         .CORE_CLK(core_clk), .DDR_CLK(DDR ? ddr_clk : m_axi_aclk), .AHB_CLK(m_axi_aclk),
         .APB_CLK(m_axi_aclk), .RTC_CLK(m_axi_aclk),
         .CORE_CE(1'b1), .AXI_CE(1'b1), .DDR_CE(1'b1), .AHB_CE(1'b1),
-        .APB_CE(8'b0000_0011),                  // the APB bus and UART1
+        .APB_CE(8'b0000_1011),                  // the APB bus, UART1 and SPI
         .APB2AHB_CE(1'b1),
         .PRESETN(), .HRESETN(), .DDR_RSTN(),
         .CORE0_WFI_MODE(cpu_wfi), .WAKEUP_IN(1'b0), .RTC_WAKEUP(),
@@ -244,11 +248,11 @@ module ae350_axil #(
         .GPIO_IN(32'h0), .GPIO_OUT(), .GPIO_OE(),
         .CH0_PWM(), .CH0_PWMOE(), .CH1_PWM(), .CH1_PWMOE(),
         .CH2_PWM(), .CH2_PWMOE(), .CH3_PWM(), .CH3_PWMOE(),
-        .SPI2_HOLDN_IN(1'b0), .SPI2_WPN_IN(1'b0), .SPI2_CLK_IN(1'b0),
-        .SPI2_CSN_IN(1'b0), .SPI2_MISO_IN(1'b0), .SPI2_MOSI_IN(1'b0),
+        .SPI2_HOLDN_IN(1'b0), .SPI2_WPN_IN(1'b0), .SPI2_CLK_IN(spi_clk_i),
+        .SPI2_CSN_IN(1'b1), .SPI2_MISO_IN(spi_miso), .SPI2_MOSI_IN(1'b0),
         .SPI2_HOLDN_OUT(), .SPI2_HOLDN_OE(), .SPI2_WPN_OUT(), .SPI2_WPN_OE(),
-        .SPI2_CLK_OUT(), .SPI2_CLK_OE(), .SPI2_CSN_OUT(), .SPI2_CSN_OE(),
-        .SPI2_MISO_OUT(), .SPI2_MISO_OE(), .SPI2_MOSI_OUT(), .SPI2_MOSI_OE(),
+        .SPI2_CLK_OUT(spi_clk_o), .SPI2_CLK_OE(spi_clk_oe), .SPI2_CSN_OUT(), .SPI2_CSN_OE(),
+        .SPI2_MISO_OUT(), .SPI2_MISO_OE(), .SPI2_MOSI_OUT(spi_mosi_o), .SPI2_MOSI_OE(spi_mosi_oe),
         .I2C_SCL_IN(1'b0), .I2C_SDA_IN(1'b0), .I2C_SCL(), .I2C_SDA(),
 
         // debug JTAG off
