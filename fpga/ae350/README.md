@@ -101,9 +101,33 @@ board image for one program.
 `OUT.bin` (5.7 MB; the ROM loader takes about 8 minutes) holds the host code and a blob in
 DDR3: the machine's load packets for the toplevel, its symbol sections and the top-level
 `.cmi` files, served read-only at `/usr/local/lib/ocaml`. After it starts, the console is the
-toplevel's: type OCaml at the `# ` prompt. `load.py` can type for you:
-`SEND='1+1;;\n' SEND_AFTER='# ' load.py OUT.bin` sends a line at each prompt. The console's receive
-FIFO is 16 bytes, so typing ahead of a busy program loses bytes.
+toplevel's: type OCaml at the `# ` prompt.
+
+To type at it yourself, from a terminal:
+
+    INTERACTIVE=1 fpga/ae350/rt/load.py OUT.bin
+
+Each line you enter is sent to the board when its prompt (`zinc> ` or `# `, or `SEND_AFTER`, a
+regular expression) is at the end of the output, so typing ahead is safe (the console's
+receive FIFO is only 16 bytes, so typing ahead of a busy program loses bytes if sent at
+once). A line with only `^D` is sent as end-of-file (0x04), which leaves the toplevel and
+returns to `zinc>`, where you can `run` another program. The session ends when an `[exit NN]`
+is followed by a second of silence (the final `quit`; `zinc>` prints an `[exit NN]` after each
+program and its prompt soon after), at end of input, or on Ctrl-C. Your terminal shows
+what you type, so the board's echo of each line is hidden. To attach to a board that is
+already waiting at its prompt, without loading again, give `-` for the image:
+
+    INTERACTIVE=1 fpga/ae350/rt/load.py -
+
+(the first prompt is assumed, so nothing shows until you type). The ROM loader's 8 minutes are
+spent once per bitstream load; leaving `load.py` with Ctrl-C leaves the program running.
+
+For scripts, `SEND='1+1;;\n' SEND_AFTER='# ' load.py OUT.bin` types its lines the same way, one
+per prompt, and ends at `[exit NN]` or after `QUIET` seconds with no output (default 3).
+
+Timing on the board, measured: about a minute from `run ocaml-toplevel` at the `zinc>` prompt
+to the `# ` prompt, which is mostly sending the 3.8 MB executable's code and data over the
+machine link (2 Mbaud, inside the fabric); then a phrase takes seconds.
 
 Files: the bundle is read-only and in DDR3. Over it is a writable in-memory file system, so
 `open_out`, `#use` of a file just written, rename and remove work; files last until the
@@ -116,19 +140,44 @@ done.
 
 makes an image whose prompt `zinc>` loads bytecode executables from `/bin` (the ones given)
 or any path, onto the machine, and answers their host calls: `run NAME`, `ls [DIR]`, `help`,
-`quit`. `loader.ml` is `zinc image` and `zinc run` for the AE350: it reads the executable's
+`quit`. It is interactive in the same way: `INTERACTIVE=1 load.py OUT.bin`. `ls` lists what
+was bundled; a program is added only by rebuilding the image. `loader.ml` is `zinc image` and `zinc run` for the AE350: it reads the executable's
 sections, renumbers the C calls the core implements (`prim_ids.ml`, generated from
 `isa/primitive.ml`), writes the code and the global data (unmarshalled directly into the
 machine's memory) and sets the registers.
 
 ## Speed
 
-A host call costs about 8 ms on the AE350. Most of it is the round trip and bytecode on the
-AE350 itself: the bytecode interpreter runs at about 13 cycles an instruction, but boxing an
-`Int32` costs about 600 cycles and a promoted list cell about 14,000, so the runtime's
-allocator and collector are the thing to look at. Smaller or larger minor heaps did not help
-(`-DRUNPARAM=` sets `OCAMLRUNPARAM` at build time). Batching the reply packets and
-prefetching stack words made it slower and were dropped.
+Host calls are served by OCaml bytecode on the AE350, so what the runtime and the memory system
+cost decide how fast they are. Measured on the board:
+
+- A store to a new 32-byte cache line costs about 1,100 cycles (a DDR3 line fill); a `fence`
+  after a dirty line about 1,000 more; a working set of 16 KB or less runs at 8 to 10 cycles a
+  word, one of 64 KB or more at about 142.
+- So `build-runtime.sh` compiles the runtime's C through assembly with the `fence`
+  instructions deleted (one core, nothing to order), and `platform.c`'s default
+  `OCAMLRUNPARAM` is `d=1,s=2k`, a 16 KB minor heap that stays in the data cache
+  (`-DRUNPARAM=` overrides it). List building went about 7 times faster with no fences,
+  and boxed `Int32` code 2.7 times faster with the small heap; an empty minor collection
+  fell from 367,000 to 17,000 cycles.
+- `build-runtime.sh` runs `git clean` in the OCaml source, which deletes the cross compiler and
+  `runtime/prims.c`: run `build-ocamlc32.sh` (with `R32=tools/i686/ocamlrun`) and `make
+  runtime/prims.c` in the source afterwards.
+- A host call costs from about 10,000 ticks (a flush) to over a million (the parser and
+  lexer engines, formatting). `host32` keeps the parser and lexer tables between calls
+  (`Calls.Const`, emptied when the core's collection count changes), formats a plain `%d`
+  directly, writes each unmarshalled field once, queues pending writes in an int array and
+  raw bytes (a list of boxed words was promoted out of the minor heap by every collection,
+  about half of the host's time), and uses `Array.unsafe_get` in the link's hot loops, because in
+  bytecode a bounds-checked array access and `Bytes.blit` are each a call into C. Together
+  these cut the toplevel session's host primitive time from 3,527M ticks to 1,844M.
+- What is left is mostly `Int32` boxing (about 600 cycles a C call) and the interpreter itself;
+  the next step would be C stubs for `peek`/`poke` and the unmarshaller's inner loop.
+- To find out where time goes, link an instrumented runtime (`-finstrument-functions` hooks that
+  keep a shadow stack and sum `mcycle` per function, dumped over the UART at exit) with
+  `PROF_OBJ=hooks.o build-zinc.sh ...`; `HOST32_TRACE=1` on the PC build prints each call and the
+  link packets sent so far. Batching the reply packets and prefetching stack words made it
+  slower and were dropped.
 
 ## Things that were necessary for the hardware
 

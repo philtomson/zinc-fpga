@@ -33,6 +33,16 @@ def drain(seconds):
     return out
 
 drain(0.3)
+if not attach and os.environ.get("NOCHECK", "") in ("", "0"):
+    # Only the boot ROM takes LOAD!. If a program is running (a toplevel from the last session,
+    # say) the image would be fed to it as input, for the 8 minutes it takes to send; so ask the
+    # ROM first, and stop if it doesn't answer.
+    os.write(fd, b"AE350?")
+    answer = drain(1.5)
+    if b"AE350 alive" not in answer:
+        sys.exit("The boot ROM did not answer AE350? (got %r).\nReload the bitstream first (it puts the board "
+                 "back in its ROM):\n  openFPGALoader -b tangmega138k BITSTREAM.fs ; sleep 4\n"
+                 "or set NOCHECK=1 to send the image anyway." % answer[-60:])
 msg = b"" if attach else b"LOAD!" + struct.pack("<I", len(image)) + image
 t0 = time.time()
 sent = 0
@@ -73,7 +83,10 @@ if interactive:
     # and the output ends at a prompt, not only when more output arrives: at a prompt the board
     # says nothing more, so waiting for output would never send it.
     queue, eof, instr, echo = [], False, b"", b""
-    if attach: buf = b"zinc> "          # assumed: the board is waiting at its prompt
+    last_out = time.time()
+    if attach:
+        buf = b"zinc> "                  # assumed: the board is waiting at its prompt
+        print("[attached: assuming the board is at its zinc> prompt; type a command]", file=sys.stderr, flush=True)
     while True:
         r = select.select([fd] if eof else [fd, sys.stdin], [], [], 0.1)[0]
         if sys.stdin in r:
@@ -93,7 +106,10 @@ if interactive:
                 if echo and c in (10, 13) and echo[:1] in (b"\n", b"\r"): echo = echo[1:]; continue
                 echo = b""; shown += bytes([c])
             sys.stdout.write(shown.decode("latin-1")); sys.stdout.flush()
-            if re.search(rb"\[exit [0-9a-fx-]+\]\s*$", buf): break
+            last_out = time.time()
+        # "[exit NN]" ends the session only if nothing follows it: zinc> prints one after each program
+        # and then its prompt, a moment later.
+        if re.search(rb"\[exit [0-9a-fx-]+\]\s*$", buf) and time.time() - last_out > 1.0: break
         at_prompt = re.search(send_after + rb"$", buf[-200:]) is not None
         if queue and at_prompt:
             line = queue.pop(0); buf = b""
