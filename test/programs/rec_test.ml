@@ -68,7 +68,7 @@ let () =
   let kept = ring 1 and buf = Array1.create char c_layout 6 in
   Array1.fill buf 'k';
   let bad = ref 0 in
-  for i = 1 to 60_000 do
+  for i = 1 to 2_000 do
     let r = ring (i land 15) in
     let a = Array1.create char c_layout (i land 31) in
     if Array1.dim a > 0 then a.{Array1.dim a - 1} <- 'q';

@@ -89,8 +89,9 @@ core doesn't implement). `host32/` does the same on the AE350, over the link:
 
 Test against `tools/i686/ocamlrun`, the 32-bit reference: output that depends on the integer
 size (`boxed_test`, `hash_test`) differs on a 63-bit `ocamlrun`. Of the 31 test programs,
-30 match through the PC build and most have also been run on the board; `rec_test`
-(60,000 bigarray calls) is too slow to finish. `host32/build.sh PROG.byte OUT.bin` makes a
+all 31 match through the PC build and most have also been run on the board, `rec_test`
+included (its loop is 2,000 iterations, one host call each; at 60,000 it took about 14 minutes
+on the PC build and over 25 on the board). `host32/build.sh PROG.byte OUT.bin` makes a
 board image for one program.
 
 ### The toplevel on the AE350

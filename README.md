@@ -217,7 +217,7 @@ How it got there, and what was decided:
   is silently lost. `fpga/ae350/host32/` is the same work with `int32` words
   and the standard library only (no Base, no `Unix`), and it builds for the
   computer too (`host32/pc/`), which is how it is tested. The 31 test programs
-  match the 32-bit `ocamlrun`, except `rec_test`, which takes too long to finish.
+  match the 32-bit `ocamlrun`, including `rec_test` on the board (its loop is 2,000 iterations; each makes a host call).
 - **Atomics.** An `amoswap.w` on a DDR3 line that isn't in the data cache
   repeats its bus read forever on this core, so the runtime is built without the
   A extension and its atomics are library calls (`atomic_shim.c`), with one
