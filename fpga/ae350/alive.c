@@ -1,7 +1,7 @@
 /* alive.c -- proof that the AE350 is running: asked with the bytes "AE350?" on
  * the board's serial port (115200 8N1, see ask.sh), it prints its ISA and a
- * count that has gone out to the FPGA's logic and come back. Asked "DDR3?" it
- * tests the DDR3 it shares with the OCaml machine (ddr3_share.v). "LOAD!"
+ * count that has gone out to the FPGA's logic and back. At power-up it boots
+ * the SD card (sdboot.h) unless it gets Ctrl-C within two seconds. "LOAD!"
  * and a 4-byte little-endian length, then that many bytes, loads a program
  * into the DDR3 at address 0 and runs it (rt/load.py); the program comes back
  * here by jumping to the ROM when it is done. "LINK?" pings the machine over
@@ -177,76 +177,53 @@ static void load_and_run(void)
     ((void (*)(void))0)();
 }
 
-/* The AE350's data memory, 0x0000_0000-0x7FFF_FFFF, is the DDR3: a 128 MiB
- * window of it that wraps, which the OCaml machine does not use. */
-#define DDR3        ((volatile uint32_t *)0x00000000u)
-#define TEST_WORDS  16384u              /* 64 KB, from 1 MB up */
-static uint32_t pat(uint32_t i, uint32_t k) { return (i * 0x9E3779B1u) ^ k; }
+#include "sdboot.h"
 
-/* Prints a line when [verbose]; returns the number of errors. [key] varies the pattern. */
-static uint32_t ddr3_test(int verbose, uint32_t key)
+/* Set once the ROM has started, in the fabric RAM above the stack (link.ld); it
+ * is zero only after the bitstream is loaded. So the card is booted at power-up,
+ * and a program that exits comes back to the commands below. */
+#define BOOTED      (*(volatile uint32_t *)0xE8001FFCu)
+#define BOOTED_MARK 0x5A424F4Fu
+
+/* Two seconds in which Ctrl-C on the serial port keeps the ROM from booting the card. */
+static int interrupted(void)
 {
-    volatile uint32_t *m = DDR3 + (0x100000u / 4);
-    uint32_t bad = 0, first = 0, t0 = CSR(mcycle);
-    for (uint32_t i = 0; i < TEST_WORDS; i++) m[i] = pat(i, 0x1234ABCDu ^ key);
-    uint32_t t1 = CSR(mcycle);
-    for (uint32_t i = 0; i < TEST_WORDS; i++)
-        if (m[i] != pat(i, 0x1234ABCDu ^ key)) { if (!bad) first = i; bad++; }
-    uint32_t t2 = CSR(mcycle);
-    /* bytes and half words land in the right lanes */
-    volatile uint8_t *b = (volatile uint8_t *)m;
-    volatile uint16_t *h = (volatile uint16_t *)m;
-    uint32_t sub = 0;
-    for (uint32_t i = 0; i < 256; i++) {
-        m[i] = 0;
-        b[4 * i + 1] = 0xA5; h[2 * i + 1] = 0x5AC3; b[4 * i] = (uint8_t)i;
-        if (m[i] != (0x5AC3A500u | (i & 0xFF))) sub++;
-    }
-    /* far addresses: the window's whole range, each address its own value */
-    uint32_t far = 0;
-    for (uint32_t k = 12; k < 27; k++) DDR3[(1u << k) / 4] = 0xF00D0000u + k + key;
-    for (uint32_t k = 12; k < 27; k++)
-        if (DDR3[(1u << k) / 4] != 0xF00D0000u + k + key) far++;
-    if (!verbose) return bad + sub + far;
-    puts_("DDR3 words "); puthex(TEST_WORDS);
-    puts_(" bad "); puthex(bad); puts_(" first "); puthex(first);
-    puts_(" sub "); puthex(sub); puts_(" far "); puthex(far);
-    puts_(" write "); puthex(t1 - t0); puts_(" read "); puthex(t2 - t1);
-    puts_(bad == 0 && sub == 0 && far == 0 ? " PASS\n" : " FAIL\n");
-    return bad + sub + far;
+    uint32_t t0 = CSR(0xb00);
+    while (CSR(0xb00) - t0 < 1600000000u)       /* mcycle: 800 MHz */
+        if (getch() == 3)
+            return 1;
+    return 0;
 }
 
 /* The line is shared with the machine, whose traffic arrives here too, as
  * noise at the wrong baud rate: ignore everything but the six bytes "AE350?". */
 int main(void)
 {
-    static const char token[] = "AE350?", token2[] = "DDR3?", token3[] = "SOAK?", token4[] = "LOAD!", token5[] = "LINK?";
-    int matched = 0, matched2 = 0, matched3 = 0, matched4 = 0, matched5 = 0;
-    uint32_t soak = 0, soak_runs = 0, soak_bad = 0;
+    static const char token[] = "AE350?", token4[] = "LOAD!", token5[] = "LINK?";
+    int matched = 0, matched4 = 0, matched5 = 0;
     uint32_t spin = 0;
 
     uart_init();
+    if (BOOTED != BOOTED_MARK) {
+        BOOTED = BOOTED_MARK;
+        if (!interrupted())
+            sd_boot();                          /* back here (from the start) if there is no card */
+    }
     for (;;) {
         int c = getch();
         if (c >= 0) {
             matched = (c == token[matched]) ? matched + 1 : (c == token[0]);
-            matched2 = (c == token2[matched2]) ? matched2 + 1 : (c == token2[0]);
-            matched3 = (c == token3[matched3]) ? matched3 + 1 : (c == token3[0]);
             matched4 = (c == token4[matched4]) ? matched4 + 1 : (c == token4[0]);
             matched5 = (c == token5[matched5]) ? matched5 + 1 : (c == token5[0]);
             if (matched5 == 5) { matched5 = 0; link_test(); }
             if (matched4 == 5) { matched4 = 0; load_and_run(); }
-            if (matched2 == 5) { matched2 = 0; ddr3_test(1, 0); }
-            if (matched3 == 5) { matched3 = 0; soak = 1; }   /* from now on, test the DDR3 over and over, silently */
             if (matched == 6) {
                 matched = 0;
                 puts_("AE350 alive, misa "); puthex(CSR(misa));
                 puts_(" count "); puthex(LEDS);    /* read back from the fabric */
-                puts_(" soak runs "); puthex(soak_runs); puts_(" bad "); puthex(soak_bad);
                 puts_("\n");
             }
         }
-        if (soak) { soak_bad += ddr3_test(0, soak_runs * 0x01010101u); soak_runs++; }
         if (++spin == 1000000) {                   /* a count out through the window */
             spin = 0;
             LEDS = ++count;

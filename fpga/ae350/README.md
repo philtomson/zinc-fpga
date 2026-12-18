@@ -13,7 +13,7 @@ computer attached except a serial terminal.
 
 | | |
 |---|---|
-| `alive.c`, `crt0.S`, `link.ld`, `build_rom.sh` | The boot ROM (1,024 words). It answers `AE350?`, and `LOAD!` plus a length and the bytes puts a program in the DDR3 at address 0 and runs it. `LINK?` tests the machine link. |
+| `alive.c`, `crt0.S`, `link.ld`, `build_rom.sh` | The boot ROM (1,024 words). At power-up it boots the SD card (below). It answers `AE350?`, and `LOAD!` plus a length and the bytes puts a program in the DDR3 at address 0 and runs it. `LINK?` tests the machine link. |
 | `ae350_side.v`, `ae350_axil.v`, `ae350_ddr3_ahb.v`, `ddr3_share.v` | The AE350's bus and its port to the DDR3, which it shares with the machine's DDR3 bridge. The machine's addresses are used as they are (its code and data are in the first 68 MiB); the AE350's are a 128 MiB window at 256 MiB, so the two never touch. The machine has priority. |
 | `ae350_link.v` | The byte link between the AE350 and the machine's serial protocol, at 2 Mbaud, with a 16-byte receive FIFO (64 bytes did not route). |
 | `rt/` | Running OCaml 5.5.0 bytecode on the AE350: the runtime for RV32 with newlib (`build-runtime.sh`), a 32-bit `ocamlc` (`build-ocamlc32.sh`), Base, Sexplib0 and Stdio for it (`build-libs32.sh`), the DDR3 startup and platform code, `build-image.sh`, and `load.py`. |
@@ -32,6 +32,22 @@ The memory map seen by the AE350's program:
 While the link is selected the serial pin no longer reaches the machine, so a
 program that dies without selecting it back (`select 0`) leaves the computer
 unable to ping the machine until the bitstream is reloaded.
+
+## Booting from the SD card
+
+The AE350's own SPI controller (SPI2) is wired to the microSD slot, at 12.5 MHz (25 MHz fails
+on this board). Make a card from a program image and write it, which destroys what is on it:
+
+    fpga/ae350/host32/build-zinc.sh zinc32.bin CMI_DIR PROG.byte...
+    fpga/ae350/rt/make_sd_image.py zinc32.bin zinc32.img
+    sudo dd if=zinc32.img of=/dev/sdX bs=1M conv=fsync      # check the device with lsblk
+
+At power-up the boot ROM waits two seconds, in which Ctrl-C on the serial port stops it, then
+loads the card (5.65 MB in about 4 s), checks the checksum and runs the program. With no card
+or a bad one it takes the commands below, as it does after the program exits. `load.py` needs
+those commands, so with a card in, `quit` the program first.
+(The fallback for no card or a bad one has not been tried on the board yet.) The same loader can be sent over
+serial (`rt/build-sdboot.sh`). The card code is `sdboot.h`.
 
 ## Alive check
 

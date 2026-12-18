@@ -5,7 +5,7 @@ set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 out=$1
 : "${CROSS:=riscv64-linux-gnu-}"
-${CROSS}gcc -march=rv32im_zicsr -mabi=ilp32 -O2 -ffreestanding -nostdlib -nostartfiles \
+${CROSS}gcc -march=rv32im_zicsr -mabi=ilp32 -Os -ffreestanding -nostdlib -nostartfiles \
     -static -no-pie -fno-pic -msmall-data-limit=0 -Wall -Wextra -Wl,--build-id=none \
     -T "$here/link.ld" -o "$out/alive.elf" "$here/crt0.S" "$here/alive.c"
 ${CROSS}objcopy -O binary "$out/alive.elf" "$out/alive.bin"

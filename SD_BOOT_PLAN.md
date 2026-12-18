@@ -184,3 +184,18 @@ at 12.5 MHz (CMD18, data merge); then `ls` and `run hello` worked from `zinc>`.
 
 Left for a board that starts with no PC: the loader in the boot ROM (1,024 words), falling back to
 `LOAD!` when there is no card, and the bitstream in flash.
+
+## Loader in the boot ROM: works (2026-12-17)
+
+The card code is `fpga/ae350/sdboot.h`, used by the ROM and by `rt/sdboot.c`. The ROM is 3,608 of
+4,096 bytes (compiled -Os; its `DDR3?` and `SOAK?` memory tests were removed to make room). The
+bitstream routes and meets timing (controller_clock 100.56 MHz of 100);
+a copy is `~/opt/zinc-bitstreams/tang_ddr_ae350.sdrom.fs`. On the board:
+
+- After loading the bitstream and sending nothing, it booted the card (3.9 s after the 2 s wait)
+  to `zinc>`; `run hello` worked.
+- After `quit`, the ROM answered `AE350?` and `LINK?`, did not reboot the card, and `LOAD!` worked.
+- Ctrl-C during the two seconds kept it from booting the card.
+
+Not tested: no card, or a bad card, in the slot; a power-up from flash. Left: the bitstream in
+flash, so the board starts with no PC.

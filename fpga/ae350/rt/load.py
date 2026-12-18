@@ -40,9 +40,15 @@ if not attach and os.environ.get("NOCHECK", "") in ("", "0"):
     os.write(fd, b"AE350?")
     answer = drain(1.5)
     if b"AE350 alive" not in answer:
-        sys.exit("The boot ROM did not answer AE350? (got %r).\nReload the bitstream first (it puts the board "
-                 "back in its ROM):\n  openFPGALoader -b tangmega138k BITSTREAM.fs ; sleep 4\n"
-                 "or set NOCHECK=1 to send the image anyway." % answer[-60:])
+        os.write(fd, b"\n")                      # a waiting zinc> prompt answers a whole line
+        answer += drain(1.5)
+        if b"zinc> " in answer:
+            sys.exit("The board is at its zinc> prompt (booted from the SD card, perhaps), not in the boot ROM.\n"
+                     "Type quit there first:  echo quit | INTERACTIVE=1 load.py -")
+        sys.exit("The boot ROM did not answer AE350? (got %r).\nReload the bitstream (openFPGALoader -b "
+                 "tangmega138k BITSTREAM.fs). With an SD card to boot\nfrom in the slot, send Ctrl-C within "
+                 "two seconds of that, or quit the program it boots.\nOr set NOCHECK=1 to send the image anyway."
+                 % answer[-60:])
 msg = b"" if attach else b"LOAD!" + struct.pack("<I", len(image)) + image
 t0 = time.time()
 sent = 0

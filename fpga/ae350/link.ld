@@ -4,7 +4,7 @@ OUTPUT_ARCH(riscv)
 ENTRY(_start)
 MEMORY {
     ROM (rx)  : ORIGIN = 0x80000000, LENGTH = 4K    /* ae350_axil ROM, ROM_AW = 10 */
-    RAM (rw)  : ORIGIN = 0xE8001000, LENGTH = 4K    /* ae350_side.v */
+    RAM (rw)  : ORIGIN = 0xE8001000, LENGTH = 4K - 4    /* ae350_side.v; the last word is alive.c's */
 }
 SECTIONS {
     .text : { *(.text.init) *(.text .text.*) *(.rodata .rodata.*) *(.srodata .srodata.*) . = ALIGN(4); } > ROM
