@@ -46,7 +46,7 @@ At power-up the boot ROM waits two seconds, in which Ctrl-C on the serial port s
 loads the card (5.65 MB in about 4 s), checks the checksum and runs the program. With no card
 or a bad one it takes the commands below, as it does after the program exits. `load.py` needs
 those commands, so with a card in, `quit` the program first.
-(The fallback for no card or a bad one has not been tried on the board yet.) The same loader can be sent over
+(With no card this has been checked on the board; a card without an image has not.) The same loader can be sent over
 serial (`rt/build-sdboot.sh`). The card code is `sdboot.h`.
 
 ## Alive check

@@ -197,5 +197,6 @@ a copy is `~/opt/zinc-bitstreams/tang_ddr_ae350.sdrom.fs`. On the board:
 - After `quit`, the ROM answered `AE350?` and `LINK?`, did not reboot the card, and `LOAD!` worked.
 - Ctrl-C during the two seconds kept it from booting the card.
 
-Not tested: no card, or a bad card, in the slot; a power-up from flash. Left: the bitstream in
+With no card the ROM printed `sdboot: no card (CMD0)` and then answered `AE350?`, `LINK?` and
+`LOAD!`. Not tested: a card without an image; a power-up from flash. Left: the bitstream in
 flash, so the board starts with no PC.

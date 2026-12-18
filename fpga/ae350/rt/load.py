@@ -5,7 +5,8 @@ show what the program prints on the serial port (115200 8N1) until it has been
 quiet for QUIET seconds (default 3), or the program exits.
 
 INTERACTIVE=1: after the load (or, with IMAGE given as "-", straight away, for a board already
-waiting at its prompt: nothing is loaded and the first prompt is assumed), type at the program from this terminal instead: each line
+waiting at its prompt: nothing is loaded; an empty line is sent to get the prompt
+shown again), type at the program from this terminal instead: each line
 you enter goes to the board when its prompt ("zinc> " or "# ", or SEND_AFTER) has appeared,
 so typing ahead is safe, and the session runs until the program exits ("[exit NN]"), you
 type ^D alone on a line (sent to the program as end-of-file, which leaves the toplevel),
@@ -91,8 +92,15 @@ if interactive:
     queue, eof, instr, echo = [], False, b"", b""
     last_out = time.time()
     if attach:
-        buf = b"zinc> "                  # assumed: the board is waiting at its prompt
-        print("[attached: assuming the board is at its zinc> prompt; type a command]", file=sys.stderr, flush=True)
+        # The prompt was probably printed before we were listening: an empty line makes zinc>
+        # print it again. The toplevel says nothing to one, so then the prompt is assumed.
+        os.write(fd, b"\n")
+        buf = drain(1.0).lstrip(b"\r\n")
+        if re.search(send_after + rb"$", buf[-200:]):
+            sys.stdout.write(buf.decode("latin-1")); sys.stdout.flush()
+        else:
+            buf = b"zinc> "
+            print("[attached: no prompt seen; assuming the board is waiting at one]", file=sys.stderr, flush=True)
     while True:
         r = select.select([fd] if eof else [fd, sys.stdin], [], [], 0.1)[0]
         if sys.stdin in r:
